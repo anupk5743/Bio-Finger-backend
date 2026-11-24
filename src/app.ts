@@ -1,24 +1,43 @@
-import express, { Application, Request, Response, NextFunction } from 'express';
+
+import express, {
+  Application,
+  Request,
+  Response,
+  NextFunction,
+} from 'express';
+
 import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
 import cookieParser from 'cookie-parser';
+
 import { config } from './config/index.js';
 import { prisma } from './config/prisma.js';
 import apiRoutes from './routes/index.js';
 
 const app: Application = express();
 
-// Security and utility middleware
+// ==========================================
+// 1. SECURITY MIDDLEWARE
+// ==========================================
+
 app.use(
   helmet({
-    crossOriginResourcePolicy: { policy: 'cross-origin' },
+    crossOriginResourcePolicy: {
+      policy: 'cross-origin',
+    },
   })
 );
 
-// Allowed Origins for CORS (Supporting Vercel Deployments & Local Dev)
+// ==========================================
+// 2. CORS CONFIGURATION
+// ==========================================
+
 const configuredOrigins = config.clientUrl
-  ? config.clientUrl.split(',').map((u) => u.trim())
+  ? config.clientUrl
+    .split(',')
+    .map((url) => url.trim())
+    .filter(Boolean)
   : [];
 
 const allowedOrigins = [
@@ -26,71 +45,101 @@ const allowedOrigins = [
   'http://localhost:5174',
   'http://localhost:3000',
   'http://127.0.0.1:5173',
-  'https://bio-finger-frontend-1-roan.vercel.app',
-  'https://bio-fingerfrontend-tan.vercel.app',
+  'https://bio-finger-ias6.vercel.app',
+  'https://bio-finger-ilug.vercel.app',
+  'https://bio-finger-eh7h.vercel.app',
+  'https://bio-finger-z91y.vercel.app',
+  'https://bio-finger-tsd3.vercel.app',
+  'https://bio-finger-jrv7-6dfov351w-anupk5743s-projects.vercel.app',
+  // Previously configured frontend domains
+
+  // Additional configured origins from environment
   ...configuredOrigins,
 ];
 
 const corsOptions: cors.CorsOptions = {
   origin: (origin, callback) => {
-    // Allow non-browser requests (Postman, curl, server-to-server)
+    // Allow requests without Origin header (Postman, curl)
     if (!origin) {
       return callback(null, true);
     }
 
-    // Allow known origins, any *.vercel.app domain, or localhost
-    const isAllowed =
-      allowedOrigins.includes(origin) ||
-      origin.endsWith('.vercel.app') ||
-      origin.startsWith('http://localhost:') ||
-      origin.startsWith('http://127.0.0.1:');
-
-    if (isAllowed) {
+    // Allow only explicitly configured origins
+    if (allowedOrigins.includes(origin)) {
       return callback(null, true);
     }
 
-    // Fallback: reflect the origin to prevent blocking valid clients
-    return callback(null, true);
+    // Reject unauthorized browser origins
+    return callback(new Error('CORS origin not allowed'));
   },
+
   credentials: true,
-  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'Origin'],
-  exposedHeaders: ['Set-Cookie', 'Authorization'],
+
+  methods: [
+    'GET',
+    'POST',
+    'PUT',
+    'PATCH',
+    'DELETE',
+    'OPTIONS',
+  ],
+
+  allowedHeaders: [
+    'Content-Type',
+    'Authorization',
+    'X-Requested-With',
+    'Accept',
+    'Origin',
+  ],
+
+  exposedHeaders: [
+    'Set-Cookie',
+    'Authorization',
+  ],
+
   maxAge: 86400,
 };
 
-// Apply CORS & Preflight handling
+// Apply CORS middleware
 app.use(cors(corsOptions));
+
+// Handle preflight requests
 app.options('*', cors(corsOptions));
 
-// Explicit preflight handler as additional safety net
-app.use((req: Request, res: Response, next: NextFunction) => {
-  const origin = req.headers.origin;
-  if (origin) {
-    res.setHeader('Access-Control-Allow-Origin', origin);
-    res.setHeader('Access-Control-Allow-Credentials', 'true');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, Accept, Origin');
-  }
-
-  if (req.method === 'OPTIONS') {
-    return res.status(204).end();
-  }
-  next();
-});
+// ==========================================
+// 3. BODY PARSING MIDDLEWARE
+// ==========================================
 
 app.use(cookieParser());
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+
+app.use(express.json({ limit: '50mb' }));
+
+app.use(
+  express.urlencoded({
+    extended: true,
+    limit: '50mb',
+  })
+);
+
+// ==========================================
+// 4. REQUEST LOGGING
+// ==========================================
 
 if (config.nodeEnv !== 'test') {
   app.use(morgan('dev'));
 }
 
-// Health check endpoint (Available at both /api/v1/health and /health)
-const healthHandler = async (_req: Request, res: Response) => {
+// ==========================================
+// 5. HEALTH CHECK API
+// ==========================================
+
+const healthHandler = async (
+  _req: Request,
+  res: Response
+) => {
   let dbStatus = 'DISCONNECTED';
   let dbError: string | null = null;
+
   try {
     await prisma.$queryRaw`SELECT 1`;
     dbStatus = 'CONNECTED';
@@ -99,33 +148,53 @@ const healthHandler = async (_req: Request, res: Response) => {
     dbError = err?.message || 'Database unreachable';
   }
 
-  const statusCode = dbStatus === 'CONNECTED' ? 200 : 503;
+  const statusCode =
+    dbStatus === 'CONNECTED' ? 200 : 503;
+
   res.status(statusCode).json({
-    status: dbStatus === 'CONNECTED' ? 'success' : 'degraded',
+    status:
+      dbStatus === 'CONNECTED'
+        ? 'success'
+        : 'degraded',
+
     message:
       dbStatus === 'CONNECTED'
         ? 'Bio Finger API Service is healthy and operational.'
         : 'API Service running, but Microsoft SQL Server is unreachable.',
+
     timestamp: new Date().toISOString(),
+
     environment: config.nodeEnv,
+
     database: {
       provider: 'Microsoft SQL Server (Prisma ORM)',
       status: dbStatus,
       ...(dbError ? { error: dbError } : {}),
     },
+
     version: '1.0.0',
   });
 };
 
+// Health endpoints
 app.get(`${config.apiPrefix}/health`, healthHandler);
 app.get('/health', healthHandler);
 app.get('/', healthHandler);
 
-// Mount API routes at both /api/v1 and root / (handles both /auth/login and /api/v1/auth/login)
+// ==========================================
+// 6. API ROUTES
+// ==========================================
+
+// Versioned API routes
 app.use(config.apiPrefix, apiRoutes);
+
+// Root API routes (backward compatibility)
 app.use('/', apiRoutes);
 
-// 404 handler
+// ==========================================
+// 7. 404 HANDLER
+// ==========================================
+
 app.use((req: Request, res: Response) => {
   res.status(404).json({
     status: 'error',
@@ -133,17 +202,37 @@ app.use((req: Request, res: Response) => {
   });
 });
 
-// Global error handler
-app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
-  const statusCode = err.statusCode || 500;
-  const message = err.message || 'Internal Server Error';
-  console.error('[Error]', err);
+// ==========================================
+// 8. GLOBAL ERROR HANDLER
+// ==========================================
 
-  res.status(statusCode).json({
-    status: 'error',
-    message,
-    ...(config.nodeEnv === 'development' ? { stack: err.stack } : {}),
-  });
-});
+app.use(
+  (
+    err: any,
+    _req: Request,
+    res: Response,
+    _next: NextFunction
+  ) => {
+    const statusCode = err.statusCode || 500;
+
+    const message =
+      err.message || 'Internal Server Error';
+
+    console.error('[Error]', err);
+
+    res.status(statusCode).json({
+      status: 'error',
+      message,
+
+      ...(config.nodeEnv === 'development'
+        ? { stack: err.stack }
+        : {}),
+    });
+  }
+);
+
+// ==========================================
+// 9. EXPORT APPLICATION
+// ==========================================
 
 export default app;

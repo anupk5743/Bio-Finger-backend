@@ -5,7 +5,21 @@ import { successResponse, errorResponse } from '../utils/response.js';
 import { AuthenticatedRequest } from '../middleware/auth.js';
 import { createAuditLog } from '../utils/audit.js';
 import { deviceBridge } from '../services/deviceBridge.service.js';
-import { encryptBiometric } from '../utils/crypto.js';
+import { encryptBiometric, decryptBiometric } from '../utils/crypto.js';
+
+function extractPreviewImage(encryptedData: string | null | undefined): string | null {
+  if (!encryptedData) return null;
+  try {
+    const decrypted = decryptBiometric(encryptedData);
+    if (decrypted.startsWith('{')) {
+      const parsed = JSON.parse(decrypted);
+      return parsed.previewImage || null;
+    }
+  } catch {
+    // Legacy plaintext or decryption error
+  }
+  return null;
+}
 
 export async function getDeviceStatus(_req: AuthenticatedRequest, res: Response) {
   try {
@@ -14,6 +28,17 @@ export async function getDeviceStatus(_req: AuthenticatedRequest, res: Response)
   } catch (error: any) {
     console.error('[Fingerprint Controller] getDeviceStatus error:', error);
     return errorResponse(res, 'Failed to query fingerprint device', 500);
+  }
+}
+
+export async function captureDeviceFingerprint(req: AuthenticatedRequest, res: Response) {
+  try {
+    const { quality = 60, timeout = 10 } = req.body || {};
+    const result = await deviceBridge.captureFingerprint(Number(quality), Number(timeout));
+    return successResponse(res, result, result.success ? 'Fingerprint captured successfully' : 'Capture failed');
+  } catch (error: any) {
+    console.error('[Fingerprint Controller] captureDeviceFingerprint error:', error);
+    return errorResponse(res, error.message || 'Failed to capture from device', 500);
   }
 }
 
@@ -32,6 +57,7 @@ export async function getStudentFingerprints(req: AuthenticatedRequest, res: Res
             qualityScore: true,
             deviceModel: true,
             isEnrolled: true,
+            encryptedData: true,
             createdAt: true,
             updatedAt: true,
           },
@@ -53,6 +79,7 @@ export async function getStudentFingerprints(req: AuthenticatedRequest, res: Res
         qualityScore: existing?.qualityScore || 0,
         deviceModel: existing?.deviceModel || 'MFS100',
         enrolledAt: existing?.createdAt || null,
+        previewImage: extractPreviewImage(existing?.encryptedData),
       };
     });
 
@@ -77,7 +104,7 @@ export async function getStudentFingerprints(req: AuthenticatedRequest, res: Res
 
 export async function enrollFingerprint(req: AuthenticatedRequest, res: Response) {
   try {
-    const { studentId, fingerIndex, biometricData, qualityScore, deviceModel } = req.body;
+    const { studentId, fingerIndex, biometricData, qualityScore, deviceModel, previewImage } = req.body;
 
     const student = await prisma.student.findFirst({
       where: { id: studentId, isDeleted: false },
@@ -91,8 +118,12 @@ export async function enrollFingerprint(req: AuthenticatedRequest, res: Response
     // Generate cryptographic hash of template
     const templateHash = crypto.createHash('sha256').update(biometricData).digest('hex');
 
-    // Securely encrypt the biometric template at rest using AES-256-GCM
-    const encryptedData = encryptBiometric(biometricData);
+    // Securely encrypt the biometric template and preview image at rest using AES-256-GCM
+    const payloadToEncrypt = JSON.stringify({
+      template: biometricData,
+      previewImage: previewImage || null,
+    });
+    const encryptedData = encryptBiometric(payloadToEncrypt);
 
     // Upsert fingerprint record for student + fingerIndex
     const fingerprint = await prisma.fingerprint.upsert({

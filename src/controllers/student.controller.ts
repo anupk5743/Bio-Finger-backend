@@ -1,50 +1,236 @@
+
 import { Response } from 'express';
 import crypto from 'crypto';
 import { prisma } from '../config/prisma.js';
 import { successResponse, errorResponse } from '../utils/response.js';
 import { AuthenticatedRequest } from '../middleware/auth.js';
 import { createAuditLog } from '../utils/audit.js';
-import { encryptBiometric } from '../utils/crypto.js';
+import { encryptBiometric, decryptBiometric } from '../utils/crypto.js';
 
-export async function getStudents(req: AuthenticatedRequest, res: Response) {
+const ALLOWED_FINGERS = [
+  'FINGER_1',
+  'FINGER_2',
+  'FINGER_3',
+] as const;
+
+type FingerIndex = typeof ALLOWED_FINGERS[number];
+
+interface FingerprintInput {
+  fingerIndex: FingerIndex;
+  biometricData: string;
+  qualityScore: number;
+  deviceModel: string;
+  scannedAt?: string;
+  previewImage?: string;
+}
+
+function extractPreviewImage(encryptedData: string | null | undefined): string | null {
+  if (!encryptedData) return null;
   try {
-    const page = parseInt(req.query.page as string) || 1;
-    const limit = parseInt(req.query.limit as string) || 10;
+    const decrypted = decryptBiometric(encryptedData);
+    if (decrypted.startsWith('{')) {
+      const parsed = JSON.parse(decrypted);
+      return parsed.previewImage || null;
+    }
+  } catch {
+    // Legacy template or decryption error
+  }
+  return null;
+}
+
+function validateFingerprints(
+  fingerprints: unknown
+): string | null {
+  if (!Array.isArray(fingerprints)) {
+    return 'Fingerprints must be an array.';
+  }
+
+  const receivedFingers = new Set<string>();
+
+  for (const fp of fingerprints) {
+    if (!fp || typeof fp !== 'object') {
+      return 'Invalid fingerprint data.';
+    }
+
+    const item = fp as Partial<FingerprintInput>;
+
+    if (
+      !ALLOWED_FINGERS.includes(item.fingerIndex as FingerIndex)
+    ) {
+      return 'Invalid fingerprint index.';
+    }
+
+    if (receivedFingers.has(item.fingerIndex!)) {
+      return 'Duplicate finger index in request.';
+    }
+
+    receivedFingers.add(item.fingerIndex!);
+
+    if (
+      typeof item.biometricData !== 'string' ||
+      !item.biometricData.trim()
+    ) {
+      return 'Valid biometric template is required.';
+    }
+
+    if (
+      typeof item.qualityScore !== 'number' ||
+      !Number.isFinite(item.qualityScore) ||
+      item.qualityScore < 0 ||
+      item.qualityScore > 100
+    ) {
+      return 'Fingerprint quality must be between 0 and 100.';
+    }
+
+    if (
+      typeof item.deviceModel !== 'string' ||
+      !item.deviceModel.trim()
+    ) {
+      return 'Fingerprint device model is required.';
+    }
+  }
+
+  return null;
+}
+
+function getSafeStudent(student: any) {
+  return {
+    id: student.id,
+    firstName: student.firstName,
+    lastName: student.lastName,
+    mobileNumber: student.mobileNumber,
+    email: student.email,
+    status: student.status,
+    batchId: student.batchId,
+    batch: student.batch,
+    createdAt: student.createdAt,
+    updatedAt: student.updatedAt,
+  };
+}
+
+async function saveFingerprints(
+  tx: any,
+  studentId: string,
+  fingerprints: FingerprintInput[]
+) {
+  for (const fp of fingerprints) {
+    const templateHash = crypto
+      .createHash('sha256')
+      .update(fp.biometricData)
+      .digest('hex');
+
+    const payloadToEncrypt = JSON.stringify({
+      template: fp.biometricData,
+      previewImage: fp.previewImage || null,
+    });
+
+    const encryptedData = encryptBiometric(payloadToEncrypt);
+
+    await tx.fingerprint.upsert({
+      where: {
+        studentId_fingerIndex: {
+          studentId,
+          fingerIndex: fp.fingerIndex,
+        },
+      },
+      update: {
+        templateHash,
+        encryptedData,
+        qualityScore: fp.qualityScore,
+        deviceModel: fp.deviceModel,
+        isEnrolled: true,
+      },
+      create: {
+        studentId,
+        fingerIndex: fp.fingerIndex,
+        templateHash,
+        encryptedData,
+        qualityScore: fp.qualityScore,
+        deviceModel: fp.deviceModel,
+        isEnrolled: true,
+      },
+    });
+  }
+}
+
+// GET ALL STUDENTS
+export async function getStudents(
+  req: AuthenticatedRequest,
+  res: Response
+) {
+  try {
+    const page = Math.max(
+      1,
+      parseInt(req.query.page as string) || 1
+    );
+
+    const limit = Math.min(
+      100,
+      Math.max(1, parseInt(req.query.limit as string) || 10)
+    );
+
     const search = (req.query.search as string) || '';
     const batchId = (req.query.batchId as string) || '';
     const status = (req.query.status as string) || '';
-    const sortBy = (req.query.sortBy as string) || 'createdAt';
-    const sortOrder = (req.query.sortOrder as string) === 'asc' ? 'asc' : 'desc';
 
-    const where: any = { isDeleted: false };
+    const allowedSortFields = [
+      'createdAt',
+      'updatedAt',
+      'firstName',
+      'lastName',
+      'mobileNumber',
+    ];
 
-    if (search) {
+    const requestedSort = (req.query.sortBy as string) || 'createdAt';
+
+    const sortBy = allowedSortFields.includes(requestedSort)
+      ? requestedSort
+      : 'createdAt';
+
+    const sortOrder =
+      req.query.sortOrder === 'asc' ? 'asc' : 'desc';
+
+    const where: any = {
+      isDeleted: false,
+    };
+
+    if (search.trim()) {
       where.OR = [
-        { firstName: { contains: search } },
-        { lastName: { contains: search } },
-        { mobileNumber: { contains: search } },
-        { email: { contains: search } },
+        { firstName: { contains: search.trim() } },
+        { lastName: { contains: search.trim() } },
+        { mobileNumber: { contains: search.trim() } },
+        { email: { contains: search.trim() } },
       ];
     }
 
-    if (batchId) {
-      where.batchId = batchId;
-    }
-
-    if (status) {
-      where.status = status;
-    }
+    if (batchId) where.batchId = batchId;
+    if (status) where.status = status;
 
     const [total, students] = await Promise.all([
       prisma.student.count({ where }),
+
       prisma.student.findMany({
         where,
         skip: (page - 1) * limit,
         take: limit,
-        orderBy: { [sortBy]: sortOrder },
+        orderBy: {
+          [sortBy]: sortOrder,
+        },
         include: {
-          batch: { select: { id: true, name: true, status: true } },
-          createdBy: { select: { id: true, firstName: true, lastName: true } },
+          batch: {
+            select: {
+              id: true,
+              name: true,
+              status: true,
+            },
+          },
+          createdBy: {
+            select: {
+              id: true,
+              firstName: true,
+              lastName: true,
+            },
+          },
           fingerprints: {
             select: {
               id: true,
@@ -52,6 +238,7 @@ export async function getStudents(req: AuthenticatedRequest, res: Response) {
               isEnrolled: true,
               qualityScore: true,
               deviceModel: true,
+              encryptedData: true,
               createdAt: true,
             },
           },
@@ -59,50 +246,108 @@ export async function getStudents(req: AuthenticatedRequest, res: Response) {
       }),
     ]);
 
-    // Format fingerprint status for table columns (Finger 1, Finger 2, Finger 3)
-    const formattedStudents = students.map((s) => {
-      const finger1 = s.fingerprints.find((f) => f.fingerIndex === 'FINGER_1');
-      const finger2 = s.fingerprints.find((f) => f.fingerIndex === 'FINGER_2');
-      const finger3 = s.fingerprints.find((f) => f.fingerIndex === 'FINGER_3');
+    const formattedStudents = students.map((student) => {
+      const finger1 = student.fingerprints.find(
+        (fp) => fp.fingerIndex === 'FINGER_1'
+      );
+
+      const finger2 = student.fingerprints.find(
+        (fp) => fp.fingerIndex === 'FINGER_2'
+      );
+
+      const finger3 = student.fingerprints.find(
+        (fp) => fp.fingerIndex === 'FINGER_3'
+      );
 
       return {
-        id: s.id,
-        firstName: s.firstName,
-        lastName: s.lastName,
-        name: `${s.firstName} ${s.lastName}`,
-        mobileNumber: s.mobileNumber,
-        email: s.email,
-        status: s.status,
-        batchId: s.batchId,
-        batchName: s.batch?.name || 'Unassigned',
-        createdAt: s.createdAt,
-        updatedAt: s.updatedAt,
-        finger1: finger1 ? { isEnrolled: finger1.isEnrolled, qualityScore: finger1.qualityScore, createdAt: finger1.createdAt } : null,
-        finger2: finger2 ? { isEnrolled: finger2.isEnrolled, qualityScore: finger2.qualityScore, createdAt: finger2.createdAt } : null,
-        finger3: finger3 ? { isEnrolled: finger3.isEnrolled, qualityScore: finger3.qualityScore, createdAt: finger3.createdAt } : null,
+        id: student.id,
+        firstName: student.firstName,
+        lastName: student.lastName,
+        name: `${student.firstName} ${student.lastName}`,
+        mobileNumber: student.mobileNumber,
+        email: student.email,
+        status: student.status,
+        batchId: student.batchId,
+        batchName: student.batch?.name || 'Unassigned',
+        createdAt: student.createdAt,
+        updatedAt: student.updatedAt,
+
+        finger1: finger1
+          ? {
+              isEnrolled: finger1.isEnrolled,
+              qualityScore: finger1.qualityScore,
+              createdAt: finger1.createdAt,
+              previewImage: extractPreviewImage(finger1.encryptedData),
+            }
+          : null,
+
+        finger2: finger2
+          ? {
+              isEnrolled: finger2.isEnrolled,
+              qualityScore: finger2.qualityScore,
+              createdAt: finger2.createdAt,
+              previewImage: extractPreviewImage(finger2.encryptedData),
+            }
+          : null,
+
+        finger3: finger3
+          ? {
+              isEnrolled: finger3.isEnrolled,
+              qualityScore: finger3.qualityScore,
+              createdAt: finger3.createdAt,
+              previewImage: extractPreviewImage(finger3.encryptedData),
+            }
+          : null,
       };
     });
 
-    return successResponse(res, formattedStudents, 'Students retrieved successfully', 200, {
-      total,
-      page,
-      limit,
-      totalPages: Math.ceil(total / limit),
-    });
-  } catch (error: any) {
-    console.error('[Student Controller] getStudents error:', error);
+    return successResponse(
+      res,
+      formattedStudents,
+      'Students retrieved successfully',
+      200,
+      {
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit),
+      }
+    );
+  } catch (error) {
+    console.error('[Student Controller] getStudents:', error);
     return errorResponse(res, 'Failed to fetch students', 500);
   }
 }
 
-export async function getStudentById(req: AuthenticatedRequest, res: Response) {
+// GET STUDENT BY ID
+export async function getStudentById(
+  req: AuthenticatedRequest,
+  res: Response
+) {
   try {
     const { id } = req.params;
+
     const student = await prisma.student.findFirst({
-      where: { id, isDeleted: false },
+      where: {
+        id,
+        isDeleted: false,
+      },
       include: {
-        batch: { select: { id: true, name: true, status: true } },
-        createdBy: { select: { id: true, firstName: true, lastName: true, email: true } },
+        batch: {
+          select: {
+            id: true,
+            name: true,
+            status: true,
+          },
+        },
+        createdBy: {
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            email: true,
+          },
+        },
         fingerprints: {
           select: {
             id: true,
@@ -110,6 +355,7 @@ export async function getStudentById(req: AuthenticatedRequest, res: Response) {
             isEnrolled: true,
             qualityScore: true,
             deviceModel: true,
+            encryptedData: true,
             createdAt: true,
             updatedAt: true,
           },
@@ -121,79 +367,151 @@ export async function getStudentById(req: AuthenticatedRequest, res: Response) {
       return errorResponse(res, 'Student not found', 404);
     }
 
-    return successResponse(res, student, 'Student details retrieved');
-  } catch (error: any) {
-    console.error('[Student Controller] getStudentById error:', error);
-    return errorResponse(res, 'Failed to fetch student details', 500);
+    const finger1 = student.fingerprints.find((fp) => fp.fingerIndex === 'FINGER_1');
+    const finger2 = student.fingerprints.find((fp) => fp.fingerIndex === 'FINGER_2');
+    const finger3 = student.fingerprints.find((fp) => fp.fingerIndex === 'FINGER_3');
+
+    const formattedStudent = {
+      ...student,
+      name: `${student.firstName} ${student.lastName}`,
+      batchName: student.batch?.name || 'Unassigned',
+      finger1: finger1
+        ? {
+            isEnrolled: finger1.isEnrolled,
+            qualityScore: finger1.qualityScore,
+            createdAt: finger1.createdAt,
+            previewImage: extractPreviewImage(finger1.encryptedData),
+          }
+        : null,
+      finger2: finger2
+        ? {
+            isEnrolled: finger2.isEnrolled,
+            qualityScore: finger2.qualityScore,
+            createdAt: finger2.createdAt,
+            previewImage: extractPreviewImage(finger2.encryptedData),
+          }
+        : null,
+      finger3: finger3
+        ? {
+            isEnrolled: finger3.isEnrolled,
+            qualityScore: finger3.qualityScore,
+            createdAt: finger3.createdAt,
+            previewImage: extractPreviewImage(finger3.encryptedData),
+          }
+        : null,
+    };
+
+    return successResponse(
+      res,
+      formattedStudent,
+      'Student details retrieved'
+    );
+  } catch (error) {
+    console.error('[Student Controller] getStudentById:', error);
+    return errorResponse(
+      res,
+      'Failed to fetch student details',
+      500
+    );
   }
 }
 
-export async function createStudent(req: AuthenticatedRequest, res: Response) {
+// CREATE STUDENT
+export async function createStudent(
+  req: AuthenticatedRequest,
+  res: Response
+) {
   try {
-    const { firstName, lastName, mobileNumber, email, batchId, status, fingerprints } = req.body;
+    const {
+      firstName,
+      lastName,
+      mobileNumber,
+      email,
+      batchId,
+      status,
+      fingerprints,
+    } = req.body;
 
-    // Check duplicate mobile
+    if (
+      !firstName?.trim() ||
+      !lastName?.trim() ||
+      !mobileNumber?.trim() ||
+      !batchId
+    ) {
+      return errorResponse(
+        res,
+        'First name, last name, mobile number and batch are required.',
+        400
+      );
+    }
+
+    if (fingerprints !== undefined) {
+      if (!Array.isArray(fingerprints)) {
+        return errorResponse(
+          res,
+          'Fingerprints must be an array.',
+          400
+        );
+      }
+
+      const validationError = validateFingerprints(fingerprints);
+
+      if (validationError) {
+        return errorResponse(res, validationError, 400);
+      }
+    }
+
     const existingMobile = await prisma.student.findUnique({
       where: { mobileNumber },
     });
 
     if (existingMobile) {
-      return errorResponse(res, `Student with mobile number '${mobileNumber}' already exists.`, 409);
+      return errorResponse(
+        res,
+        `Student with mobile number '${mobileNumber}' already exists.`,
+        409
+      );
     }
 
-    // Verify batch exists
-    const batch = await prisma.batch.findUnique({ where: { id: batchId } });
+    const batch = await prisma.batch.findUnique({
+      where: { id: batchId },
+    });
+
     if (!batch || batch.isDeleted) {
-      return errorResponse(res, 'Selected batch does not exist or has been deleted.', 400);
+      return errorResponse(
+        res,
+        'Selected batch does not exist or has been deleted.',
+        400
+      );
     }
 
-    // Create student and optional scanned biometric fingerprints atomically
     const newStudent = await prisma.$transaction(async (tx) => {
       const student = await tx.student.create({
         data: {
-          firstName,
-          lastName,
-          mobileNumber,
-          email: email || null,
+          firstName: firstName.trim(),
+          lastName: lastName.trim(),
+          mobileNumber: mobileNumber.trim(),
+          email: email?.trim() || null,
           batchId,
           status: status || 'ACTIVE',
           createdById: req.user?.userId || null,
         },
         include: {
-          batch: { select: { id: true, name: true } },
+          batch: {
+            select: {
+              id: true,
+              name: true,
+            },
+          },
         },
       });
 
-      if (Array.isArray(fingerprints) && fingerprints.length > 0) {
-        for (const fp of fingerprints) {
-          const templateHash = crypto.createHash('sha256').update(fp.biometricData).digest('hex');
-          const encryptedData = encryptBiometric(fp.biometricData);
-
-          await tx.fingerprint.upsert({
-            where: {
-              studentId_fingerIndex: {
-                studentId: student.id,
-                fingerIndex: fp.fingerIndex,
-              },
-            },
-            update: {
-              templateHash,
-              encryptedData,
-              qualityScore: fp.qualityScore || 85,
-              deviceModel: fp.deviceModel || 'MFS100',
-              isEnrolled: true,
-            },
-            create: {
-              studentId: student.id,
-              fingerIndex: fp.fingerIndex,
-              templateHash,
-              encryptedData,
-              qualityScore: fp.qualityScore || 85,
-              deviceModel: fp.deviceModel || 'MFS100',
-              isEnrolled: true,
-            },
-          });
-        }
+      if (fingerprints?.length) {
+        await saveFingerprints(
+          tx,
+          student.id,
+          fingerprints as FingerprintInput[]
+        );
       }
 
       return student;
@@ -212,53 +530,137 @@ export async function createStudent(req: AuthenticatedRequest, res: Response) {
       ipAddress: req.ip,
     });
 
-    return successResponse(res, newStudent, 'Student registered successfully with biometrics', 201);
+    return successResponse(
+      res,
+      getSafeStudent(newStudent),
+      'Student registered successfully',
+      201
+    );
   } catch (error: any) {
-    console.error('[Student Controller] createStudent error:', error);
+    console.error('[Student Controller] createStudent:', error);
+
+    if (error?.code === 'P2002') {
+      return errorResponse(
+        res,
+        'A student with these unique details already exists.',
+        409
+      );
+    }
+
     return errorResponse(res, 'Failed to register student', 500);
   }
 }
 
-export async function updateStudent(req: AuthenticatedRequest, res: Response) {
+// UPDATE STUDENT
+export async function updateStudent(
+  req: AuthenticatedRequest,
+  res: Response
+) {
   try {
     const { id } = req.params;
-    const { firstName, lastName, mobileNumber, email, batchId, status } = req.body;
+
+    const {
+      firstName,
+      lastName,
+      mobileNumber,
+      email,
+      batchId,
+      status,
+      fingerprints,
+    } = req.body;
 
     const existingStudent = await prisma.student.findFirst({
-      where: { id, isDeleted: false },
+      where: {
+        id,
+        isDeleted: false,
+      },
     });
 
     if (!existingStudent) {
       return errorResponse(res, 'Student not found', 404);
     }
 
-    if (mobileNumber && mobileNumber !== existingStudent.mobileNumber) {
-      const mobileExists = await prisma.student.findUnique({ where: { mobileNumber } });
+    if (
+      mobileNumber &&
+      mobileNumber !== existingStudent.mobileNumber
+    ) {
+      const mobileExists = await prisma.student.findUnique({
+        where: { mobileNumber },
+      });
+
       if (mobileExists) {
-        return errorResponse(res, `Mobile number '${mobileNumber}' is already registered to another student.`, 409);
+        return errorResponse(
+          res,
+          'Mobile number is already registered.',
+          409
+        );
       }
     }
 
     if (batchId) {
-      const batchExists = await prisma.batch.findUnique({ where: { id: batchId } });
+      const batchExists = await prisma.batch.findUnique({
+        where: { id: batchId },
+      });
+
       if (!batchExists || batchExists.isDeleted) {
         return errorResponse(res, 'Invalid batch specified', 400);
       }
     }
 
-    const updated = await prisma.student.update({
-      where: { id },
-      data: {
-        ...(firstName ? { firstName } : {}),
-        ...(lastName ? { lastName } : {}),
-        ...(mobileNumber ? { mobileNumber } : {}),
-        ...(email !== undefined ? { email: email || null } : {}),
-        ...(batchId ? { batchId } : {}),
-        ...(status ? { status } : {}),
-      },
-      include: {
-        batch: { select: { id: true, name: true } },
-      },
+    if (fingerprints !== undefined) {
+      if (!Array.isArray(fingerprints)) {
+        return errorResponse(
+          res,
+          'Fingerprints must be an array.',
+          400
+        );
+      }
+
+      const validationError = validateFingerprints(fingerprints);
+
+      if (validationError) {
+        return errorResponse(res, validationError, 400);
+      }
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const student = await tx.student.update({
+        where: { id },
+        data: {
+          ...(firstName !== undefined
+            ? { firstName: firstName.trim() }
+            : {}),
+          ...(lastName !== undefined
+            ? { lastName: lastName.trim() }
+            : {}),
+          ...(mobileNumber !== undefined
+            ? { mobileNumber: mobileNumber.trim() }
+            : {}),
+          ...(email !== undefined
+            ? { email: email?.trim() || null }
+            : {}),
+          ...(batchId !== undefined ? { batchId } : {}),
+          ...(status !== undefined ? { status } : {}),
+        },
+        include: {
+          batch: {
+            select: {
+              id: true,
+              name: true,
+            },
+          },
+        },
+      });
+
+      if (fingerprints?.length) {
+        await saveFingerprints(
+          tx,
+          id,
+          fingerprints as FingerprintInput[]
+        );
+      }
+
+      return student;
     });
 
     await createAuditLog({
@@ -266,21 +668,59 @@ export async function updateStudent(req: AuthenticatedRequest, res: Response) {
       action: 'STUDENT_UPDATE',
       entity: 'Student',
       entityId: id,
-      details: { firstName, lastName, batchId, status },
+      details: {
+        firstName,
+        lastName,
+        batchId,
+        status,
+        fingerprintsUpdated: fingerprints?.length || 0,
+      },
       ipAddress: req.ip,
     });
 
-    return successResponse(res, updated, 'Student updated successfully');
+    return successResponse(
+      res,
+      getSafeStudent(updated),
+      'Student updated successfully'
+    );
   } catch (error: any) {
-    console.error('[Student Controller] updateStudent error:', error);
+    console.error('[Student Controller] updateStudent:', error);
+
+    if (error?.code === 'P2002') {
+      return errorResponse(
+        res,
+        'A student with these unique details already exists.',
+        409
+      );
+    }
+
     return errorResponse(res, 'Failed to update student', 500);
   }
 }
 
-export async function updateStudentStatus(req: AuthenticatedRequest, res: Response) {
+// UPDATE STUDENT STATUS
+export async function updateStudentStatus(
+  req: AuthenticatedRequest,
+  res: Response
+) {
   try {
     const { id } = req.params;
     const { status } = req.body;
+
+    if (!['ACTIVE', 'INACTIVE'].includes(status)) {
+      return errorResponse(res, 'Invalid student status.', 400);
+    }
+
+    const existingStudent = await prisma.student.findFirst({
+      where: {
+        id,
+        isDeleted: false,
+      },
+    });
+
+    if (!existingStudent) {
+      return errorResponse(res, 'Student not found', 404);
+    }
 
     const updated = await prisma.student.update({
       where: { id },
@@ -292,29 +732,52 @@ export async function updateStudentStatus(req: AuthenticatedRequest, res: Respon
       action: 'STUDENT_STATUS_CHANGE',
       entity: 'Student',
       entityId: id,
-      details: { newStatus: status },
+      details: {
+        newStatus: status,
+      },
       ipAddress: req.ip,
     });
 
-    return successResponse(res, updated, `Student status updated to ${status}`);
-  } catch (error: any) {
-    console.error('[Student Controller] updateStudentStatus error:', error);
+    return successResponse(
+      res,
+      updated,
+      `Student status updated to ${status}`
+    );
+  } catch (error) {
+    console.error('[Student Controller] updateStudentStatus:', error);
     return errorResponse(res, 'Failed to update student status', 500);
   }
 }
 
-export async function deleteStudent(req: AuthenticatedRequest, res: Response) {
+// SOFT DELETE STUDENT
+export async function deleteStudent(
+  req: AuthenticatedRequest,
+  res: Response
+) {
   try {
     const { id } = req.params;
 
-    const student = await prisma.student.findUnique({ where: { id } });
-    if (!student || student.isDeleted) {
-      return errorResponse(res, 'Student not found or already deleted', 404);
+    const student = await prisma.student.findFirst({
+      where: {
+        id,
+        isDeleted: false,
+      },
+    });
+
+    if (!student) {
+      return errorResponse(
+        res,
+        'Student not found or already deleted',
+        404
+      );
     }
 
     await prisma.student.update({
       where: { id },
-      data: { isDeleted: true, status: 'INACTIVE' },
+      data: {
+        isDeleted: true,
+        status: 'INACTIVE',
+      },
     });
 
     await createAuditLog({
@@ -322,13 +785,19 @@ export async function deleteStudent(req: AuthenticatedRequest, res: Response) {
       action: 'STUDENT_DELETE',
       entity: 'Student',
       entityId: id,
-      details: { name: `${student.firstName} ${student.lastName}` },
+      details: {
+        name: `${student.firstName} ${student.lastName}`,
+      },
       ipAddress: req.ip,
     });
 
-    return successResponse(res, { id }, `Student '${student.firstName} ${student.lastName}' deleted successfully`);
-  } catch (error: any) {
-    console.error('[Student Controller] deleteStudent error:', error);
+    return successResponse(
+      res,
+      { id },
+      `Student '${student.firstName} ${student.lastName}' deleted successfully`
+    );
+  } catch (error) {
+    console.error('[Student Controller] deleteStudent:', error);
     return errorResponse(res, 'Failed to delete student', 500);
   }
 }

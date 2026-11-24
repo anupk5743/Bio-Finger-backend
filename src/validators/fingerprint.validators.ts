@@ -7,5 +7,6 @@ export const enrollFingerprintSchema = z.object({
     biometricData: z.string().min(1, 'Biometric data/template is required'),
     qualityScore: z.number().min(0).max(100).default(80),
     deviceModel: z.string().default('MFS100'),
+    previewImage: z.string().optional(),
   }),
 });

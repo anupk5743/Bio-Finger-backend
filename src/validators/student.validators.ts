@@ -1,5 +1,14 @@
 import { z } from 'zod';
 
+const fingerprintInputSchema = z.object({
+  fingerIndex: z.enum(['FINGER_1', 'FINGER_2', 'FINGER_3']),
+  biometricData: z.string().min(1, 'Biometric data is required'),
+  qualityScore: z.number().min(0).max(100).default(85),
+  deviceModel: z.string().default('MFS100'),
+  scannedAt: z.string().optional(),
+  previewImage: z.string().optional(),
+});
+
 export const createStudentSchema = z.object({
   body: z.object({
     firstName: z.string().min(1, 'First Name is required').max(100),
@@ -8,16 +17,7 @@ export const createStudentSchema = z.object({
     email: z.string().email('Invalid email').optional().or(z.literal('')),
     batchId: z.string().min(1, 'Batch selection is required'),
     status: z.enum(['ACTIVE', 'INACTIVE']).default('ACTIVE'),
-    fingerprints: z
-      .array(
-        z.object({
-          fingerIndex: z.enum(['FINGER_1', 'FINGER_2', 'FINGER_3']),
-          biometricData: z.string().min(1, 'Biometric data is required'),
-          qualityScore: z.number().min(0).max(100).default(85),
-          deviceModel: z.string().default('MFS100'),
-        })
-      )
-      .optional(),
+    fingerprints: z.array(fingerprintInputSchema).optional(),
   }),
 });
 
@@ -29,6 +29,7 @@ export const updateStudentSchema = z.object({
     email: z.string().email('Invalid email').optional().or(z.literal('')),
     batchId: z.string().min(1, 'Batch ID is required').optional(),
     status: z.enum(['ACTIVE', 'INACTIVE']).optional(),
+    fingerprints: z.array(fingerprintInputSchema).optional(),
   }),
 });
 

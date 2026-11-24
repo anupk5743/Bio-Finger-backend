@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import {
   getDeviceStatus,
+  captureDeviceFingerprint,
   getStudentFingerprints,
   enrollFingerprint,
   deleteFingerprint,
@@ -15,6 +16,7 @@ const router = Router();
 router.use(authenticateToken);
 
 router.get('/device/status', getDeviceStatus);
+router.post('/device/capture', captureDeviceFingerprint);
 router.get('/student/:studentId', getStudentFingerprints);
 router.post('/enrollment', requireRole('SUPER_ADMIN', 'ADMIN', 'OPERATOR'), validateRequest(enrollFingerprintSchema), enrollFingerprint);
 router.delete('/:id', requireRole('SUPER_ADMIN', 'ADMIN'), deleteFingerprint);

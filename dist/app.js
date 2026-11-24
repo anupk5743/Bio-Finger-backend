@@ -12,70 +12,95 @@ const index_js_1 = require("./config/index.js");
 const prisma_js_1 = require("./config/prisma.js");
 const index_js_2 = __importDefault(require("./routes/index.js"));
 const app = (0, express_1.default)();
-// Security and utility middleware
+// ==========================================
+// 1. SECURITY MIDDLEWARE
+// ==========================================
 app.use((0, helmet_1.default)({
-    crossOriginResourcePolicy: { policy: 'cross-origin' },
+    crossOriginResourcePolicy: {
+        policy: 'cross-origin',
+    },
 }));
-// Allowed Origins for CORS (Supporting Vercel Deployments & Local Dev)
+// ==========================================
+// 2. CORS CONFIGURATION
+// ==========================================
 const configuredOrigins = index_js_1.config.clientUrl
-    ? index_js_1.config.clientUrl.split(',').map((u) => u.trim())
+    ? index_js_1.config.clientUrl
+        .split(',')
+        .map((url) => url.trim())
+        .filter(Boolean)
     : [];
 const allowedOrigins = [
     'http://localhost:5173',
     'http://localhost:5174',
     'http://localhost:3000',
     'http://127.0.0.1:5173',
-    'https://bio-finger-frontend-1-roan.vercel.app',
-    'https://bio-fingerfrontend-tan.vercel.app',
+    'https://bio-finger-ias6.vercel.app',
+    'https://bio-finger-ilug.vercel.app',
+    'https://bio-finger-eh7h.vercel.app',
+    'https://bio-finger-z91y.vercel.app',
+    'https://bio-finger-tsd3.vercel.app',
+    'https://bio-finger-jrv7-6dfov351w-anupk5743s-projects.vercel.app',
+    // Previously configured frontend domains
+    // Additional configured origins from environment
     ...configuredOrigins,
 ];
 const corsOptions = {
     origin: (origin, callback) => {
-        // Allow non-browser requests (Postman, curl, server-to-server)
+        // Allow requests without Origin header (Postman, curl)
         if (!origin) {
             return callback(null, true);
         }
-        // Allow known origins, any *.vercel.app domain, or localhost
-        const isAllowed = allowedOrigins.includes(origin) ||
-            origin.endsWith('.vercel.app') ||
-            origin.startsWith('http://localhost:') ||
-            origin.startsWith('http://127.0.0.1:');
-        if (isAllowed) {
+        // Allow only explicitly configured origins
+        if (allowedOrigins.includes(origin)) {
             return callback(null, true);
         }
-        // Fallback: reflect the origin to prevent blocking valid clients
-        return callback(null, true);
+        // Reject unauthorized browser origins
+        return callback(new Error('CORS origin not allowed'));
     },
     credentials: true,
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'Origin'],
-    exposedHeaders: ['Set-Cookie', 'Authorization'],
+    methods: [
+        'GET',
+        'POST',
+        'PUT',
+        'PATCH',
+        'DELETE',
+        'OPTIONS',
+    ],
+    allowedHeaders: [
+        'Content-Type',
+        'Authorization',
+        'X-Requested-With',
+        'Accept',
+        'Origin',
+    ],
+    exposedHeaders: [
+        'Set-Cookie',
+        'Authorization',
+    ],
     maxAge: 86400,
 };
-// Apply CORS & Preflight handling
+// Apply CORS middleware
 app.use((0, cors_1.default)(corsOptions));
+// Handle preflight requests
 app.options('*', (0, cors_1.default)(corsOptions));
-// Explicit preflight handler as additional safety net
-app.use((req, res, next) => {
-    const origin = req.headers.origin;
-    if (origin) {
-        res.setHeader('Access-Control-Allow-Origin', origin);
-        res.setHeader('Access-Control-Allow-Credentials', 'true');
-        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, Accept, Origin');
-    }
-    if (req.method === 'OPTIONS') {
-        return res.status(204).end();
-    }
-    next();
-});
+// ==========================================
+// 3. BODY PARSING MIDDLEWARE
+// ==========================================
 app.use((0, cookie_parser_1.default)());
-app.use(express_1.default.json());
-app.use(express_1.default.urlencoded({ extended: true }));
+app.use(express_1.default.json({ limit: '50mb' }));
+app.use(express_1.default.urlencoded({
+    extended: true,
+    limit: '50mb',
+}));
+// ==========================================
+// 4. REQUEST LOGGING
+// ==========================================
 if (index_js_1.config.nodeEnv !== 'test') {
     app.use((0, morgan_1.default)('dev'));
 }
-// Health check endpoint (Available at both /api/v1/health and /health)
+// ==========================================
+// 5. HEALTH CHECK API
+// ==========================================
 const healthHandler = async (_req, res) => {
     let dbStatus = 'DISCONNECTED';
     let dbError = null;
@@ -89,7 +114,9 @@ const healthHandler = async (_req, res) => {
     }
     const statusCode = dbStatus === 'CONNECTED' ? 200 : 503;
     res.status(statusCode).json({
-        status: dbStatus === 'CONNECTED' ? 'success' : 'degraded',
+        status: dbStatus === 'CONNECTED'
+            ? 'success'
+            : 'degraded',
         message: dbStatus === 'CONNECTED'
             ? 'Bio Finger API Service is healthy and operational.'
             : 'API Service running, but Microsoft SQL Server is unreachable.',
@@ -103,20 +130,29 @@ const healthHandler = async (_req, res) => {
         version: '1.0.0',
     });
 };
+// Health endpoints
 app.get(`${index_js_1.config.apiPrefix}/health`, healthHandler);
 app.get('/health', healthHandler);
 app.get('/', healthHandler);
-// Mount API routes at both /api/v1 and root / (handles both /auth/login and /api/v1/auth/login)
+// ==========================================
+// 6. API ROUTES
+// ==========================================
+// Versioned API routes
 app.use(index_js_1.config.apiPrefix, index_js_2.default);
+// Root API routes (backward compatibility)
 app.use('/', index_js_2.default);
-// 404 handler
+// ==========================================
+// 7. 404 HANDLER
+// ==========================================
 app.use((req, res) => {
     res.status(404).json({
         status: 'error',
         message: `Endpoint ${req.method} ${req.originalUrl} not found`,
     });
 });
-// Global error handler
+// ==========================================
+// 8. GLOBAL ERROR HANDLER
+// ==========================================
 app.use((err, _req, res, _next) => {
     const statusCode = err.statusCode || 500;
     const message = err.message || 'Internal Server Error';
@@ -124,7 +160,12 @@ app.use((err, _req, res, _next) => {
     res.status(statusCode).json({
         status: 'error',
         message,
-        ...(index_js_1.config.nodeEnv === 'development' ? { stack: err.stack } : {}),
+        ...(index_js_1.config.nodeEnv === 'development'
+            ? { stack: err.stack }
+            : {}),
     });
 });
+// ==========================================
+// 9. EXPORT APPLICATION
+// ==========================================
 exports.default = app;

@@ -9,6 +9,7 @@ const fingerprint_validators_js_1 = require("../validators/fingerprint.validator
 const router = (0, express_1.Router)();
 router.use(auth_js_1.authenticateToken);
 router.get('/device/status', fingerprint_controller_js_1.getDeviceStatus);
+router.post('/device/capture', fingerprint_controller_js_1.captureDeviceFingerprint);
 router.get('/student/:studentId', fingerprint_controller_js_1.getStudentFingerprints);
 router.post('/enrollment', (0, rbac_js_1.requireRole)('SUPER_ADMIN', 'ADMIN', 'OPERATOR'), (0, validate_js_1.validateRequest)(fingerprint_validators_js_1.enrollFingerprintSchema), fingerprint_controller_js_1.enrollFingerprint);
 router.delete('/:id', (0, rbac_js_1.requireRole)('SUPER_ADMIN', 'ADMIN'), fingerprint_controller_js_1.deleteFingerprint);

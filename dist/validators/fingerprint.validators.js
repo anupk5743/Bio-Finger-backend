@@ -9,5 +9,6 @@ exports.enrollFingerprintSchema = zod_1.z.object({
         biometricData: zod_1.z.string().min(1, 'Biometric data/template is required'),
         qualityScore: zod_1.z.number().min(0).max(100).default(80),
         deviceModel: zod_1.z.string().default('MFS100'),
+        previewImage: zod_1.z.string().optional(),
     }),
 });
