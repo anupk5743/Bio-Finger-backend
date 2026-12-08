@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+
+# Environment variables (never commit live credentials)
+.env
+.env.*
+!.env.example
+
+# Temporary & backup Prisma files
+*.tmp*
+prisma/schema.aiven.prisma
+prisma/schema.backup.prisma
+prisma/schema.before-restore.prisma
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Editor & OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
