@@ -8,7 +8,7 @@ import {
   deleteBatch,
 } from '../controllers/batch.controller.js';
 import { authenticateToken } from '../middleware/auth.js';
-import { requireRole } from '../middleware/rbac.js';
+import { requireRole, requirePermission } from '../middleware/rbac.js';
 import { validateRequest } from '../middleware/validate.js';
 import {
   createBatchSchema,
@@ -20,11 +20,11 @@ const router = Router();
 
 router.use(authenticateToken);
 
-router.get('/', getBatches);
-router.get('/:id', getBatchById);
-router.post('/', requireRole('SUPER_ADMIN', 'ADMIN'), validateRequest(createBatchSchema), createBatch);
-router.put('/:id', requireRole('SUPER_ADMIN', 'ADMIN'), validateRequest(updateBatchSchema), updateBatch);
-router.patch('/:id/status', requireRole('SUPER_ADMIN', 'ADMIN'), validateRequest(updateBatchStatusSchema), updateBatchStatus);
-router.delete('/:id', requireRole('SUPER_ADMIN', 'ADMIN'), deleteBatch);
+router.get('/', requirePermission('batchesView'), getBatches);
+router.get('/:id', requirePermission('batchesView'), getBatchById);
+router.post('/', requireRole('ADMIN', 'USER'), requirePermission('batchCreate'), validateRequest(createBatchSchema), createBatch);
+router.put('/:id', requireRole('ADMIN', 'USER'), requirePermission('batchEdit'), validateRequest(updateBatchSchema), updateBatch);
+router.patch('/:id/status', requireRole('ADMIN', 'USER'), requirePermission('batchEdit'), validateRequest(updateBatchStatusSchema), updateBatchStatus);
+router.delete('/:id', requireRole('ADMIN'), deleteBatch);
 
 export default router;

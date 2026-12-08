@@ -11,10 +11,13 @@ const prisma_js_1 = require("../config/prisma.js");
 const audit_js_1 = require("../utils/audit.js");
 async function exportStudents(req, res) {
     try {
+        const isAdmin = req.user?.role === 'ADMIN';
         const format = (req.query.format || 'xlsx').toLowerCase();
         const batchId = req.query.batchId;
         const status = req.query.status;
         const where = { isDeleted: false };
+        if (!isAdmin)
+            where.createdById = req.user?.userId;
         if (batchId)
             where.batchId = batchId;
         if (status)
@@ -30,17 +33,13 @@ async function exportStudents(req, res) {
         const workbook = new exceljs_1.default.Workbook();
         const worksheet = workbook.addWorksheet('Students List');
         worksheet.columns = [
-            { header: 'S.No', key: 'sno', width: 8 },
-            { header: 'First Name', key: 'firstName', width: 20 },
-            { header: 'Last Name', key: 'lastName', width: 20 },
-            { header: 'Mobile Number', key: 'mobileNumber', width: 16 },
-            { header: 'Email', key: 'email', width: 28 },
-            { header: 'Batch', key: 'batch', width: 20 },
-            { header: 'Status', key: 'status', width: 12 },
-            { header: 'Finger 1 Enrolled', key: 'f1', width: 18 },
-            { header: 'Finger 2 Enrolled', key: 'f2', width: 18 },
-            { header: 'Finger 3 Enrolled', key: 'f3', width: 18 },
-            { header: 'Registered Date', key: 'createdAt', width: 22 },
+            { header: 'S.NO', key: 'sno', width: 10 },
+            { header: 'NAME', key: 'name', width: 28 },
+            { header: 'BATCH', key: 'batch', width: 22 },
+            { header: 'STATUS', key: 'status', width: 15 },
+            { header: 'FINGER 1', key: 'f1', width: 20 },
+            { header: 'FINGER 2', key: 'f2', width: 20 },
+            { header: 'FINGER 3', key: 'f3', width: 20 },
         ];
         // Style header row
         worksheet.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
@@ -55,16 +54,12 @@ async function exportStudents(req, res) {
             const f3 = s.fingerprints.find((f) => f.fingerIndex === 'FINGER_3');
             worksheet.addRow({
                 sno: idx + 1,
-                firstName: s.firstName,
-                lastName: s.lastName,
-                mobileNumber: s.mobileNumber,
-                email: s.email || 'N/A',
+                name: `${s.firstName} ${s.lastName}`.trim() + (s.mobileNumber ? ` (${s.mobileNumber})` : ''),
                 batch: s.batch?.name || 'Unassigned',
                 status: s.status,
                 f1: f1?.isEnrolled ? `Enrolled (${f1.qualityScore}%)` : 'Not Enrolled',
                 f2: f2?.isEnrolled ? `Enrolled (${f2.qualityScore}%)` : 'Not Enrolled',
                 f3: f3?.isEnrolled ? `Enrolled (${f3.qualityScore}%)` : 'Not Enrolled',
-                createdAt: s.createdAt.toISOString().replace('T', ' ').substring(0, 19),
             });
         });
         await (0, audit_js_1.createAuditLog)({
@@ -93,13 +88,23 @@ async function exportStudents(req, res) {
 }
 async function exportBatches(req, res) {
     try {
+        const isAdmin = req.user?.role === 'ADMIN';
         const format = (req.query.format || 'xlsx').toLowerCase();
+        const where = { isDeleted: false };
+        if (!isAdmin)
+            where.createdById = req.user?.userId;
         const batches = await prisma_js_1.prisma.batch.findMany({
-            where: { isDeleted: false },
+            where,
             orderBy: { createdAt: 'desc' },
             include: {
                 createdBy: { select: { firstName: true, lastName: true } },
-                students: { where: { isDeleted: false }, select: { status: true } },
+                students: {
+                    where: {
+                        isDeleted: false,
+                        ...(!isAdmin ? { createdById: req.user?.userId } : {}),
+                    },
+                    select: { status: true },
+                },
             },
         });
         const workbook = new exceljs_1.default.Workbook();
@@ -162,7 +167,7 @@ async function exportUsers(req, res) {
     try {
         const format = (req.query.format || 'xlsx').toLowerCase();
         const users = await prisma_js_1.prisma.user.findMany({
-            where: { isDeleted: false },
+            where: { isDeleted: false, role: { name: 'USER' } },
             orderBy: { createdAt: 'desc' },
             include: { role: { select: { name: true } } },
         });

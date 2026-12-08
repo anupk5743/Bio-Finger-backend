@@ -4,6 +4,7 @@ exports.authenticateToken = authenticateToken;
 const jwt_js_1 = require("../utils/jwt.js");
 const response_js_1 = require("../utils/response.js");
 const prisma_js_1 = require("../config/prisma.js");
+const permissions_js_1 = require("../constants/permissions.js");
 async function authenticateToken(req, res, next) {
     const authHeader = req.headers['authorization'];
     const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.split(' ')[1] : null;
@@ -25,11 +26,13 @@ async function authenticateToken(req, res, next) {
         }
         req.user = {
             userId: user.id,
+            username: user.username,
             email: user.email,
             role: user.role.name,
             firstName: user.firstName,
             lastName: user.lastName,
             status: user.status,
+            permissions: (0, permissions_js_1.parseUserPermissions)(user.permissions, user.role.name),
         };
         next();
     }

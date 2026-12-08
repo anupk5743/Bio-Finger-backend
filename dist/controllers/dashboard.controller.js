@@ -6,17 +6,30 @@ exports.getBatchStatistics = getBatchStatistics;
 exports.getRecentActivities = getRecentActivities;
 const prisma_js_1 = require("../config/prisma.js");
 const response_js_1 = require("../utils/response.js");
-async function getDashboardSummary(_req, res) {
+async function getDashboardSummary(req, res) {
     try {
+        const isAdmin = req.user?.role === 'ADMIN';
+        const userId = req.user?.userId;
+        const batchScope = isAdmin ? { isDeleted: false } : { isDeleted: false, createdById: userId };
+        const studentScope = isAdmin ? { isDeleted: false } : { isDeleted: false, createdById: userId };
         const [totalBatches, batchesCreatedByUsers, inactiveBatches, totalStudents, activeStudents, inactiveStudents, totalUsers, totalEnrolledFingers,] = await Promise.all([
-            prisma_js_1.prisma.batch.count({ where: { isDeleted: false } }),
-            prisma_js_1.prisma.batch.count({ where: { isDeleted: false, createdById: { not: null } } }),
-            prisma_js_1.prisma.batch.count({ where: { isDeleted: false, status: 'INACTIVE' } }),
-            prisma_js_1.prisma.student.count({ where: { isDeleted: false } }),
-            prisma_js_1.prisma.student.count({ where: { isDeleted: false, status: 'ACTIVE' } }),
-            prisma_js_1.prisma.student.count({ where: { isDeleted: false, status: 'INACTIVE' } }),
-            prisma_js_1.prisma.user.count({ where: { isDeleted: false } }),
-            prisma_js_1.prisma.fingerprint.count({ where: { isEnrolled: true } }),
+            prisma_js_1.prisma.batch.count({ where: batchScope }),
+            prisma_js_1.prisma.batch.count({
+                where: isAdmin
+                    ? { isDeleted: false, createdById: { not: null } }
+                    : { isDeleted: false, createdById: userId },
+            }),
+            prisma_js_1.prisma.batch.count({ where: { ...batchScope, status: 'INACTIVE' } }),
+            prisma_js_1.prisma.student.count({ where: studentScope }),
+            prisma_js_1.prisma.student.count({ where: { ...studentScope, status: 'ACTIVE' } }),
+            prisma_js_1.prisma.student.count({ where: { ...studentScope, status: 'INACTIVE' } }),
+            isAdmin ? prisma_js_1.prisma.user.count({ where: { isDeleted: false } }) : Promise.resolve(1),
+            prisma_js_1.prisma.fingerprint.count({
+                where: {
+                    isEnrolled: true,
+                    student: studentScope,
+                },
+            }),
         ]);
         // Matching screenshot 2:
         // 1. Batches (Total Batches Count)
@@ -40,12 +53,16 @@ async function getDashboardSummary(_req, res) {
         return (0, response_js_1.errorResponse)(res, 'Failed to fetch dashboard metrics', 500);
     }
 }
-async function getStudentStatistics(_req, res) {
+async function getStudentStatistics(req, res) {
     try {
+        const isAdmin = req.user?.role === 'ADMIN';
+        const studentScope = isAdmin
+            ? { isDeleted: false }
+            : { isDeleted: false, createdById: req.user?.userId };
         // Status distribution
         const [activeCount, inactiveCount] = await Promise.all([
-            prisma_js_1.prisma.student.count({ where: { status: 'ACTIVE', isDeleted: false } }),
-            prisma_js_1.prisma.student.count({ where: { status: 'INACTIVE', isDeleted: false } }),
+            prisma_js_1.prisma.student.count({ where: { ...studentScope, status: 'ACTIVE' } }),
+            prisma_js_1.prisma.student.count({ where: { ...studentScope, status: 'INACTIVE' } }),
         ]);
         const statusDistribution = [
             { name: 'Active Students', value: activeCount, color: '#10b981' },
@@ -55,7 +72,7 @@ async function getStudentStatistics(_req, res) {
         const totalStudents = activeCount + inactiveCount;
         const studentsWith3Fingers = await prisma_js_1.prisma.student.count({
             where: {
-                isDeleted: false,
+                ...studentScope,
                 fingerprints: { some: { isEnrolled: true } },
             },
         });
@@ -73,16 +90,18 @@ async function getStudentStatistics(_req, res) {
         return (0, response_js_1.errorResponse)(res, 'Failed to fetch student statistics', 500);
     }
 }
-async function getBatchStatistics(_req, res) {
+async function getBatchStatistics(req, res) {
     try {
+        const isAdmin = req.user?.role === 'ADMIN';
+        const userId = req.user?.userId;
         const batches = await prisma_js_1.prisma.batch.findMany({
-            where: { isDeleted: false },
+            where: isAdmin ? { isDeleted: false } : { isDeleted: false, createdById: userId },
             select: {
                 id: true,
                 name: true,
                 status: true,
                 students: {
-                    where: { isDeleted: false },
+                    where: isAdmin ? { isDeleted: false } : { isDeleted: false, createdById: userId },
                     select: { status: true },
                 },
             },
@@ -102,22 +121,35 @@ async function getBatchStatistics(_req, res) {
         return (0, response_js_1.errorResponse)(res, 'Failed to fetch batch statistics', 500);
     }
 }
-async function getRecentActivities(_req, res) {
+async function getRecentActivities(req, res) {
     try {
+        const isAdmin = req.user?.role === 'ADMIN';
+        const userId = req.user?.userId;
+        const batchScope = isAdmin ? { isDeleted: false } : { isDeleted: false, createdById: userId };
+        const studentScope = isAdmin ? { isDeleted: false } : { isDeleted: false, createdById: userId };
         const [recentStudents, recentBatches, recentLogs] = await Promise.all([
             prisma_js_1.prisma.student.findMany({
-                where: { isDeleted: false },
+                where: studentScope,
                 take: 5,
                 orderBy: { createdAt: 'desc' },
                 include: { batch: { select: { name: true } } },
             }),
             prisma_js_1.prisma.batch.findMany({
-                where: { isDeleted: false },
+                where: batchScope,
                 take: 5,
                 orderBy: { createdAt: 'desc' },
-                include: { _count: { select: { students: true } } },
+                include: {
+                    _count: {
+                        select: {
+                            students: {
+                                where: studentScope,
+                            },
+                        },
+                    },
+                },
             }),
             prisma_js_1.prisma.auditLog.findMany({
+                where: isAdmin ? undefined : { actorId: userId },
                 take: 8,
                 orderBy: { timestamp: 'desc' },
                 include: { actor: { select: { firstName: true, lastName: true, email: true } } },

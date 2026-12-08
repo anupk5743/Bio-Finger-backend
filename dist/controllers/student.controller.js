@@ -14,6 +14,7 @@ const prisma_js_1 = require("../config/prisma.js");
 const response_js_1 = require("../utils/response.js");
 const audit_js_1 = require("../utils/audit.js");
 const crypto_js_1 = require("../utils/crypto.js");
+const biometricAuth_service_js_1 = require("../services/biometricAuth.service.js");
 const ALLOWED_FINGERS = [
     'FINGER_1',
     'FINGER_2',
@@ -139,9 +140,17 @@ async function getStudents(req, res) {
             ? requestedSort
             : 'createdAt';
         const sortOrder = req.query.sortOrder === 'asc' ? 'asc' : 'desc';
+        const isAdmin = req.user?.role === 'ADMIN';
+        const createdByIdFilter = req.query.createdById || '';
         const where = {
             isDeleted: false,
         };
+        if (!isAdmin) {
+            where.createdById = req.user?.userId;
+        }
+        else if (createdByIdFilter) {
+            where.createdById = createdByIdFilter;
+        }
         if (search.trim()) {
             where.OR = [
                 { firstName: { contains: search.trim() } },
@@ -174,6 +183,7 @@ async function getStudents(req, res) {
                     createdBy: {
                         select: {
                             id: true,
+                            username: true,
                             firstName: true,
                             lastName: true,
                         },
@@ -206,6 +216,7 @@ async function getStudents(req, res) {
                 status: student.status,
                 batchId: student.batchId,
                 batchName: student.batch?.name || 'Unassigned',
+                createdBy: student.createdBy || null,
                 createdAt: student.createdAt,
                 updatedAt: student.updatedAt,
                 finger1: finger1
@@ -266,6 +277,7 @@ async function getStudentById(req, res) {
                 createdBy: {
                     select: {
                         id: true,
+                        username: true,
                         firstName: true,
                         lastName: true,
                         email: true,
@@ -287,6 +299,9 @@ async function getStudentById(req, res) {
         });
         if (!student) {
             return (0, response_js_1.errorResponse)(res, 'Student not found', 404);
+        }
+        if (req.user?.role !== 'ADMIN' && student.createdById !== req.user?.userId) {
+            return (0, response_js_1.errorResponse)(res, 'Access denied to another user\'s student record.', 403);
         }
         const finger1 = student.fingerprints.find((fp) => fp.fingerIndex === 'FINGER_1');
         const finger2 = student.fingerprints.find((fp) => fp.fingerIndex === 'FINGER_2');
@@ -346,11 +361,16 @@ async function createStudent(req, res) {
                 return (0, response_js_1.errorResponse)(res, validationError, 400);
             }
         }
-        const existingMobile = await prisma_js_1.prisma.student.findUnique({
-            where: { mobileNumber },
+        const ownerId = req.user?.userId || null;
+        const cleanMobile = mobileNumber.trim();
+        const existingMobile = await prisma_js_1.prisma.student.findFirst({
+            where: {
+                mobileNumber: cleanMobile,
+                createdById: ownerId,
+            },
         });
         if (existingMobile) {
-            return (0, response_js_1.errorResponse)(res, `Student with mobile number '${mobileNumber}' already exists.`, 409);
+            return (0, response_js_1.errorResponse)(res, `Student with mobile number '${cleanMobile}' already exists.`, 409);
         }
         const batch = await prisma_js_1.prisma.batch.findUnique({
             where: { id: batchId },
@@ -358,7 +378,18 @@ async function createStudent(req, res) {
         if (!batch || batch.isDeleted) {
             return (0, response_js_1.errorResponse)(res, 'Selected batch does not exist or has been deleted.', 400);
         }
+        if (req.user?.role !== 'ADMIN' && batch.createdById !== req.user?.userId) {
+            return (0, response_js_1.errorResponse)(res, 'You can only register students inside batches you created.', 403);
+        }
         const newStudent = await prisma_js_1.prisma.$transaction(async (tx) => {
+            if (fingerprints?.length && req.user) {
+                await (0, biometricAuth_service_js_1.assertCanEnrollBiometrics)(tx, {
+                    userId: req.user.userId,
+                    userRole: req.user.role,
+                    batchId,
+                    hasBiometricPermission: req.user.permissions?.biometricRegister === true,
+                });
+            }
             const student = await tx.student.create({
                 data: {
                     firstName: firstName.trim(),
@@ -399,6 +430,9 @@ async function createStudent(req, res) {
     }
     catch (error) {
         console.error('[Student Controller] createStudent:', error);
+        if (error instanceof biometricAuth_service_js_1.BiometricAuthError) {
+            return (0, response_js_1.errorResponse)(res, error.message, error.statusCode);
+        }
         if (error?.code === 'P2002') {
             return (0, response_js_1.errorResponse)(res, 'A student with these unique details already exists.', 409);
         }
@@ -419,10 +453,17 @@ async function updateStudent(req, res) {
         if (!existingStudent) {
             return (0, response_js_1.errorResponse)(res, 'Student not found', 404);
         }
+        if (req.user?.role !== 'ADMIN' && existingStudent.createdById !== req.user?.userId) {
+            return (0, response_js_1.errorResponse)(res, 'You can only update your own student records.', 403);
+        }
         if (mobileNumber &&
-            mobileNumber !== existingStudent.mobileNumber) {
-            const mobileExists = await prisma_js_1.prisma.student.findUnique({
-                where: { mobileNumber },
+            mobileNumber.trim() !== existingStudent.mobileNumber) {
+            const mobileExists = await prisma_js_1.prisma.student.findFirst({
+                where: {
+                    mobileNumber: mobileNumber.trim(),
+                    createdById: existingStudent.createdById,
+                    id: { not: id },
+                },
             });
             if (mobileExists) {
                 return (0, response_js_1.errorResponse)(res, 'Mobile number is already registered.', 409);
@@ -435,6 +476,9 @@ async function updateStudent(req, res) {
             if (!batchExists || batchExists.isDeleted) {
                 return (0, response_js_1.errorResponse)(res, 'Invalid batch specified', 400);
             }
+            if (req.user?.role !== 'ADMIN' && batchExists.createdById !== req.user?.userId) {
+                return (0, response_js_1.errorResponse)(res, 'You can only assign students to batches you created.', 403);
+            }
         }
         if (fingerprints !== undefined) {
             if (!Array.isArray(fingerprints)) {
@@ -445,7 +489,17 @@ async function updateStudent(req, res) {
                 return (0, response_js_1.errorResponse)(res, validationError, 400);
             }
         }
+        const targetBatchId = batchId ?? existingStudent.batchId;
         const updated = await prisma_js_1.prisma.$transaction(async (tx) => {
+            if (fingerprints?.length && req.user) {
+                await (0, biometricAuth_service_js_1.assertCanEnrollBiometrics)(tx, {
+                    userId: req.user.userId,
+                    userRole: req.user.role,
+                    batchId: targetBatchId,
+                    existingStudentId: id,
+                    hasBiometricPermission: req.user.permissions?.biometricRegister === true,
+                });
+            }
             const student = await tx.student.update({
                 where: { id },
                 data: {
@@ -496,6 +550,9 @@ async function updateStudent(req, res) {
     }
     catch (error) {
         console.error('[Student Controller] updateStudent:', error);
+        if (error instanceof biometricAuth_service_js_1.BiometricAuthError) {
+            return (0, response_js_1.errorResponse)(res, error.message, error.statusCode);
+        }
         if (error?.code === 'P2002') {
             return (0, response_js_1.errorResponse)(res, 'A student with these unique details already exists.', 409);
         }
@@ -543,6 +600,9 @@ async function updateStudentStatus(req, res) {
 // SOFT DELETE STUDENT
 async function deleteStudent(req, res) {
     try {
+        if (req.user?.role !== 'ADMIN') {
+            return (0, response_js_1.errorResponse)(res, 'Only Admin can delete student records.', 403);
+        }
         const { id } = req.params;
         const student = await prisma_js_1.prisma.student.findFirst({
             where: {

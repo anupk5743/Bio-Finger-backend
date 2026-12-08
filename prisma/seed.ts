@@ -9,23 +9,15 @@ const prisma = new PrismaClient();
 async function main() {
   console.log('🌱 Starting Bio Finger idempotent database seed...');
 
-  // 1. Seed Required Roles
+  // 1. Seed Required Roles (Strictly Two Roles: ADMIN and USER)
   const roles = [
     {
-      name: 'SUPER_ADMIN',
-      description: 'Full application access, user administration, and system configuration',
-    },
-    {
       name: 'ADMIN',
-      description: 'Manage users, students, batches, and view operational dashboards',
+      description: 'Single system administrator with complete access and authorization control',
     },
     {
-      name: 'OPERATOR',
-      description: 'Student registration and biometric fingerprint enrollment',
-    },
-    {
-      name: 'VIEWER',
-      description: 'Read-only access to authorized records, batches, and reports',
+      name: 'USER',
+      description: 'Normal User with Admin-controlled module permissions and biometric candidate limits',
     },
   ];
 
@@ -44,35 +36,39 @@ async function main() {
     console.log(`✓ Role synced: ${roleRecord.name} [ID: ${roleRecord.id}]`);
   }
 
-  // 2. Initial Super Admin Account from Environment Variables
+  // 2. Single Admin Account from Environment Variables
   const adminFirstName = process.env.SEED_ADMIN_FIRST_NAME || 'Admin';
   const adminLastName = process.env.SEED_ADMIN_LAST_NAME || 'System';
+  const adminUsername = process.env.SEED_ADMIN_USERNAME || 'admin';
   const adminEmail = process.env.SEED_ADMIN_EMAIL || 'admin@biofinger.local';
   const adminMobile = process.env.SEED_ADMIN_MOBILE || '9000000001';
   const adminPassword = process.env.SEED_ADMIN_PASSWORD || 'Admin@BioFinger2026!';
 
   // Check if admin already exists to prevent overwriting existing credentials
-  const existingAdmin = await prisma.user.findUnique({
-    where: { email: adminEmail },
+  const existingAdmin = await prisma.user.findFirst({
+    where: {
+      OR: [{ email: adminEmail }, { username: adminUsername }],
+    },
   });
 
   let superAdminId: string;
 
   if (existingAdmin) {
-    // Preserve password, update role and profile fields if needed
+    // Preserve password, ensure single ADMIN role and username
     const updatedAdmin = await prisma.user.update({
       where: { id: existingAdmin.id },
       data: {
+        username: existingAdmin.username || adminUsername,
         firstName: adminFirstName,
         lastName: adminLastName,
         mobileNumber: adminMobile,
-        roleId: roleMap['SUPER_ADMIN'],
+        roleId: roleMap['ADMIN'],
         status: 'ACTIVE',
         isDeleted: false,
       },
     });
     superAdminId = updatedAdmin.id;
-    console.log(`✓ Existing Super Admin verified & updated: ${updatedAdmin.email} [ID: ${superAdminId}] (password preserved)`);
+    console.log(`✓ Existing Admin verified & updated: ${updatedAdmin.username} (${updatedAdmin.email}) [ID: ${superAdminId}] (password preserved)`);
   } else {
     // Hash password with bcrypt cost factor 12
     const salt = await bcrypt.genSalt(12);
@@ -80,18 +76,19 @@ async function main() {
 
     const newAdmin = await prisma.user.create({
       data: {
+        username: adminUsername,
         firstName: adminFirstName,
         lastName: adminLastName,
         email: adminEmail,
         mobileNumber: adminMobile,
         passwordHash,
-        roleId: roleMap['SUPER_ADMIN'],
+        roleId: roleMap['ADMIN'],
         status: 'ACTIVE',
         isDeleted: false,
       },
     });
     superAdminId = newAdmin.id;
-    console.log(`✓ New Super Admin created: ${newAdmin.email} [ID: ${superAdminId}] (password securely hashed with bcrypt cost 12)`);
+    console.log(`✓ New Admin created: ${newAdmin.username} (${newAdmin.email}) [ID: ${superAdminId}] (password securely hashed with bcrypt cost 12)`);
   }
 
   // 3. Seed 4 Sample Batches
@@ -105,18 +102,28 @@ async function main() {
   const batchMap: Record<string, string> = {};
 
   for (const b of sampleBatches) {
-    const batchRecord = await prisma.batch.upsert({
-      where: { name: b.name },
-      update: {
-        status: b.status,
-        isDeleted: false,
-      },
-      create: {
+    const existingBatch = await prisma.batch.findFirst({
+      where: {
         name: b.name,
-        status: b.status,
-        createdById: superAdminId,
+        OR: [{ createdById: superAdminId }, { createdById: null }],
       },
     });
+    const batchRecord = existingBatch
+      ? await prisma.batch.update({
+          where: { id: existingBatch.id },
+          data: {
+            status: b.status,
+            isDeleted: false,
+            createdById: superAdminId,
+          },
+        })
+      : await prisma.batch.create({
+          data: {
+            name: b.name,
+            status: b.status,
+            createdById: superAdminId,
+          },
+        });
     batchMap[b.name] = batchRecord.id;
     console.log(`✓ Batch synced: ${batchRecord.name} (Status: ${batchRecord.status})`);
   }
@@ -206,26 +213,36 @@ async function main() {
   ];
 
   for (const s of sampleStudents) {
-    const studentRecord = await prisma.student.upsert({
-      where: { mobileNumber: s.mobileNumber },
-      update: {
-        firstName: s.firstName,
-        lastName: s.lastName,
-        email: s.email,
-        batchId: batchMap[s.batchName],
-        status: s.status,
-        isDeleted: false,
-      },
-      create: {
-        firstName: s.firstName,
-        lastName: s.lastName,
+    const existingStudent = await prisma.student.findFirst({
+      where: {
         mobileNumber: s.mobileNumber,
-        email: s.email,
-        batchId: batchMap[s.batchName],
-        createdById: superAdminId,
-        status: s.status,
+        OR: [{ createdById: superAdminId }, { createdById: null }],
       },
     });
+    const studentRecord = existingStudent
+      ? await prisma.student.update({
+          where: { id: existingStudent.id },
+          data: {
+            firstName: s.firstName,
+            lastName: s.lastName,
+            email: s.email,
+            batchId: batchMap[s.batchName],
+            status: s.status,
+            isDeleted: false,
+            createdById: superAdminId,
+          },
+        })
+      : await prisma.student.create({
+          data: {
+            firstName: s.firstName,
+            lastName: s.lastName,
+            mobileNumber: s.mobileNumber,
+            email: s.email,
+            batchId: batchMap[s.batchName],
+            createdById: superAdminId,
+            status: s.status,
+          },
+        });
     console.log(`✓ Student synced: ${studentRecord.firstName} ${studentRecord.lastName} (Batch: ${s.batchName}, Status: ${studentRecord.status})`);
   }
 

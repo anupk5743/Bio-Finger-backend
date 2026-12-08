@@ -4,7 +4,7 @@ exports.refreshTokenSchema = exports.changePasswordSchema = exports.loginSchema 
 const zod_1 = require("zod");
 exports.loginSchema = zod_1.z.object({
     body: zod_1.z.object({
-        username: zod_1.z.string().min(1, 'Email or Mobile Number is required'),
+        username: zod_1.z.string().trim().min(1, 'Username is required'),
         password: zod_1.z.string().min(1, 'Password is required'),
     }),
 });

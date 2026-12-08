@@ -45,6 +45,11 @@ const allowedOrigins = [
   'http://localhost:5174',
   'http://localhost:3000',
   'http://127.0.0.1:5173',
+  'https://bio-finger-mxua.vercel.app',
+  'https://bio-finger-i8l9.vercel.app',
+  'https://bio-finger-nfn8.vercel.app',
+  'https://bio-finger-75k1.vercel.app',
+  'https://bio-finger-jife.vercel.app',
   'https://bio-finger-ias6.vercel.app',
   'https://bio-finger-ilug.vercel.app',
   'https://bio-finger-eh7h.vercel.app',
@@ -57,6 +62,14 @@ const allowedOrigins = [
   ...configuredOrigins,
 ];
 
+const isOriginAllowed = (origin: string): boolean => {
+  if (allowedOrigins.includes(origin)) return true;
+  // Allow any bio-finger vercel deployment or cloudflare tunnel
+  if (/^https:\/\/bio-finger.*\.vercel\.app$/.test(origin)) return true;
+  if (/^https:\/\/.*\.trycloudflare\.com$/.test(origin)) return true;
+  return false;
+};
+
 const corsOptions: cors.CorsOptions = {
   origin: (origin, callback) => {
     // Allow requests without Origin header (Postman, curl)
@@ -64,13 +77,13 @@ const corsOptions: cors.CorsOptions = {
       return callback(null, true);
     }
 
-    // Allow only explicitly configured origins
-    if (allowedOrigins.includes(origin)) {
+    // Allow explicitly configured or matching patterns
+    if (isOriginAllowed(origin)) {
       return callback(null, true);
     }
 
     // Reject unauthorized browser origins
-    return callback(new Error('CORS origin not allowed'));
+    return callback(new Error(`CORS origin not allowed: ${origin}`));
   },
 
   credentials: true,
@@ -160,14 +173,14 @@ const healthHandler = async (
     message:
       dbStatus === 'CONNECTED'
         ? 'Bio Finger API Service is healthy and operational.'
-        : 'API Service running, but Microsoft SQL Server is unreachable.',
+        : 'API Service running, but MySQL database is unreachable.',
 
     timestamp: new Date().toISOString(),
 
     environment: config.nodeEnv,
 
     database: {
-      provider: 'Microsoft SQL Server (Prisma ORM)',
+      provider: 'MySQL (Prisma ORM)',
       status: dbStatus,
       ...(dbError ? { error: dbError } : {}),
     },
@@ -177,6 +190,8 @@ const healthHandler = async (
 };
 
 // Health endpoints
+app.get('/api/health', healthHandler);
+app.get('/api/v1/health', healthHandler);
 app.get(`${config.apiPrefix}/health`, healthHandler);
 app.get('/health', healthHandler);
 app.get('/', healthHandler);
@@ -185,8 +200,12 @@ app.get('/', healthHandler);
 // 6. API ROUTES
 // ==========================================
 
-// Versioned API routes
-app.use(config.apiPrefix, apiRoutes);
+// Support both /api and /api/v1 to prevent 404 when clients call either prefix
+app.use('/api', apiRoutes);
+app.use('/api/v1', apiRoutes);
+if (config.apiPrefix && config.apiPrefix !== '/api' && config.apiPrefix !== '/api/v1') {
+  app.use(config.apiPrefix, apiRoutes);
+}
 
 // Root API routes (backward compatibility)
 app.use('/', apiRoutes);

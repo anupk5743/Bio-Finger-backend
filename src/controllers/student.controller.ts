@@ -6,6 +6,10 @@ import { successResponse, errorResponse } from '../utils/response.js';
 import { AuthenticatedRequest } from '../middleware/auth.js';
 import { createAuditLog } from '../utils/audit.js';
 import { encryptBiometric, decryptBiometric } from '../utils/crypto.js';
+import {
+  assertCanEnrollBiometrics,
+  BiometricAuthError,
+} from '../services/biometricAuth.service.js';
 
 const ALLOWED_FINGERS = [
   'FINGER_1',
@@ -190,9 +194,18 @@ export async function getStudents(
     const sortOrder =
       req.query.sortOrder === 'asc' ? 'asc' : 'desc';
 
+    const isAdmin = req.user?.role === 'ADMIN';
+    const createdByIdFilter = (req.query.createdById as string) || '';
+
     const where: any = {
       isDeleted: false,
     };
+
+    if (!isAdmin) {
+      where.createdById = req.user?.userId;
+    } else if (createdByIdFilter) {
+      where.createdById = createdByIdFilter;
+    }
 
     if (search.trim()) {
       where.OR = [
@@ -227,6 +240,7 @@ export async function getStudents(
           createdBy: {
             select: {
               id: true,
+              username: true,
               firstName: true,
               lastName: true,
             },
@@ -269,6 +283,7 @@ export async function getStudents(
         status: student.status,
         batchId: student.batchId,
         batchName: student.batch?.name || 'Unassigned',
+        createdBy: student.createdBy || null,
         createdAt: student.createdAt,
         updatedAt: student.updatedAt,
 
@@ -343,6 +358,7 @@ export async function getStudentById(
         createdBy: {
           select: {
             id: true,
+            username: true,
             firstName: true,
             lastName: true,
             email: true,
@@ -365,6 +381,10 @@ export async function getStudentById(
 
     if (!student) {
       return errorResponse(res, 'Student not found', 404);
+    }
+
+    if (req.user?.role !== 'ADMIN' && student.createdById !== req.user?.userId) {
+      return errorResponse(res, 'Access denied to another user\'s student record.', 403);
     }
 
     const finger1 = student.fingerprints.find((fp) => fp.fingerIndex === 'FINGER_1');
@@ -461,14 +481,20 @@ export async function createStudent(
       }
     }
 
-    const existingMobile = await prisma.student.findUnique({
-      where: { mobileNumber },
+    const ownerId = req.user?.userId || null;
+    const cleanMobile = mobileNumber.trim();
+
+    const existingMobile = await prisma.student.findFirst({
+      where: {
+        mobileNumber: cleanMobile,
+        createdById: ownerId,
+      },
     });
 
     if (existingMobile) {
       return errorResponse(
         res,
-        `Student with mobile number '${mobileNumber}' already exists.`,
+        `Student with mobile number '${cleanMobile}' already exists.`,
         409
       );
     }
@@ -485,7 +511,24 @@ export async function createStudent(
       );
     }
 
+    if (req.user?.role !== 'ADMIN' && batch.createdById !== req.user?.userId) {
+      return errorResponse(
+        res,
+        'You can only register students inside batches you created.',
+        403
+      );
+    }
+
     const newStudent = await prisma.$transaction(async (tx) => {
+      if (fingerprints?.length && req.user) {
+        await assertCanEnrollBiometrics(tx, {
+          userId: req.user.userId,
+          userRole: req.user.role,
+          batchId,
+          hasBiometricPermission: req.user.permissions?.biometricRegister === true,
+        });
+      }
+
       const student = await tx.student.create({
         data: {
           firstName: firstName.trim(),
@@ -539,6 +582,10 @@ export async function createStudent(
   } catch (error: any) {
     console.error('[Student Controller] createStudent:', error);
 
+    if (error instanceof BiometricAuthError) {
+      return errorResponse(res, error.message, error.statusCode);
+    }
+
     if (error?.code === 'P2002') {
       return errorResponse(
         res,
@@ -580,12 +627,20 @@ export async function updateStudent(
       return errorResponse(res, 'Student not found', 404);
     }
 
+    if (req.user?.role !== 'ADMIN' && existingStudent.createdById !== req.user?.userId) {
+      return errorResponse(res, 'You can only update your own student records.', 403);
+    }
+
     if (
       mobileNumber &&
-      mobileNumber !== existingStudent.mobileNumber
+      mobileNumber.trim() !== existingStudent.mobileNumber
     ) {
-      const mobileExists = await prisma.student.findUnique({
-        where: { mobileNumber },
+      const mobileExists = await prisma.student.findFirst({
+        where: {
+          mobileNumber: mobileNumber.trim(),
+          createdById: existingStudent.createdById,
+          id: { not: id },
+        },
       });
 
       if (mobileExists) {
@@ -605,6 +660,14 @@ export async function updateStudent(
       if (!batchExists || batchExists.isDeleted) {
         return errorResponse(res, 'Invalid batch specified', 400);
       }
+
+      if (req.user?.role !== 'ADMIN' && batchExists.createdById !== req.user?.userId) {
+        return errorResponse(
+          res,
+          'You can only assign students to batches you created.',
+          403
+        );
+      }
     }
 
     if (fingerprints !== undefined) {
@@ -623,7 +686,19 @@ export async function updateStudent(
       }
     }
 
+    const targetBatchId = batchId ?? existingStudent.batchId;
+
     const updated = await prisma.$transaction(async (tx) => {
+      if (fingerprints?.length && req.user) {
+        await assertCanEnrollBiometrics(tx, {
+          userId: req.user.userId,
+          userRole: req.user.role,
+          batchId: targetBatchId,
+          existingStudentId: id,
+          hasBiometricPermission: req.user.permissions?.biometricRegister === true,
+        });
+      }
+
       const student = await tx.student.update({
         where: { id },
         data: {
@@ -685,6 +760,10 @@ export async function updateStudent(
     );
   } catch (error: any) {
     console.error('[Student Controller] updateStudent:', error);
+
+    if (error instanceof BiometricAuthError) {
+      return errorResponse(res, error.message, error.statusCode);
+    }
 
     if (error?.code === 'P2002') {
       return errorResponse(
@@ -755,6 +834,14 @@ export async function deleteStudent(
   res: Response
 ) {
   try {
+    if (req.user?.role !== 'ADMIN') {
+      return errorResponse(
+        res,
+        'Only Admin can delete student records.',
+        403
+      );
+    }
+
     const { id } = req.params;
 
     const student = await prisma.student.findFirst({

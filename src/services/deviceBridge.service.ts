@@ -33,16 +33,15 @@ export interface CaptureBridgeResult {
 
 export class DeviceBridgeService {
   private candidateUrls = [
-    'https://localhost:8003/mfs100',
-    'http://localhost:8003/mfs100',
     'https://127.0.0.1:8003/mfs100',
     'http://127.0.0.1:8003/mfs100',
+    'https://localhost:8003/mfs100',
+    'http://localhost:8003/mfs100',
     'https://localhost:8004/mfs100',
     'http://localhost:8004/mfs100',
-    'http://127.0.0.1:8004',
   ];
 
-  private activeBaseUrl = 'https://localhost:8003/mfs100';
+  private activeBaseUrl = 'https://127.0.0.1:8003/mfs100';
   private port = 8003;
 
   /**

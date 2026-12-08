@@ -8,7 +8,7 @@ import {
   deleteStudent,
 } from '../controllers/student.controller.js';
 import { authenticateToken } from '../middleware/auth.js';
-import { requireRole } from '../middleware/rbac.js';
+import { requireRole, requirePermission } from '../middleware/rbac.js';
 import { validateRequest } from '../middleware/validate.js';
 import {
   createStudentSchema,
@@ -20,11 +20,11 @@ const router = Router();
 
 router.use(authenticateToken);
 
-router.get('/', getStudents);
-router.get('/:id', getStudentById);
-router.post('/', requireRole('SUPER_ADMIN', 'ADMIN', 'OPERATOR'), validateRequest(createStudentSchema), createStudent);
-router.put('/:id', requireRole('SUPER_ADMIN', 'ADMIN', 'OPERATOR'), validateRequest(updateStudentSchema), updateStudent);
-router.patch('/:id/status', requireRole('SUPER_ADMIN', 'ADMIN', 'OPERATOR'), validateRequest(updateStudentStatusSchema), updateStudentStatus);
-router.delete('/:id', requireRole('SUPER_ADMIN', 'ADMIN'), deleteStudent);
+router.get('/', requirePermission('studentsView'), getStudents);
+router.get('/:id', requirePermission('studentsView'), getStudentById);
+router.post('/', requireRole('ADMIN', 'USER'), requirePermission('studentCreate'), validateRequest(createStudentSchema), createStudent);
+router.put('/:id', requireRole('ADMIN', 'USER'), requirePermission('studentEdit'), validateRequest(updateStudentSchema), updateStudent);
+router.patch('/:id/status', requireRole('ADMIN', 'USER'), requirePermission('studentEdit'), validateRequest(updateStudentStatusSchema), updateStudentStatus);
+router.delete('/:id', requireRole('ADMIN'), deleteStudent);
 
 export default router;

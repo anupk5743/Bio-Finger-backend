@@ -17,7 +17,15 @@ async function getBatches(req, res) {
         const status = req.query.status || '';
         const sortBy = req.query.sortBy || 'createdAt';
         const sortOrder = req.query.sortOrder === 'asc' ? 'asc' : 'desc';
+        const isAdmin = req.user?.role === 'ADMIN';
+        const createdByIdFilter = req.query.createdById || '';
         const where = { isDeleted: false };
+        if (!isAdmin) {
+            where.createdById = req.user?.userId;
+        }
+        else if (createdByIdFilter) {
+            where.createdById = createdByIdFilter;
+        }
         if (search) {
             where.name = { contains: search };
         }
@@ -32,10 +40,21 @@ async function getBatches(req, res) {
                 take: limit,
                 orderBy: { [sortBy]: sortOrder },
                 include: {
-                    createdBy: { select: { id: true, firstName: true, lastName: true, email: true } },
+                    createdBy: {
+                        select: {
+                            id: true,
+                            username: true,
+                            firstName: true,
+                            lastName: true,
+                            email: true,
+                        },
+                    },
                     _count: { select: { students: true } },
                     students: {
-                        where: { isDeleted: false },
+                        where: {
+                            isDeleted: false,
+                            ...(!isAdmin ? { createdById: req.user?.userId } : {}),
+                        },
                         select: { id: true, status: true },
                     },
                 },
@@ -72,12 +91,24 @@ async function getBatches(req, res) {
 async function getBatchById(req, res) {
     try {
         const { id } = req.params;
+        const isAdmin = req.user?.role === 'ADMIN';
         const batch = await prisma_js_1.prisma.batch.findFirst({
             where: { id, isDeleted: false },
             include: {
-                createdBy: { select: { id: true, firstName: true, lastName: true, email: true } },
+                createdBy: {
+                    select: {
+                        id: true,
+                        username: true,
+                        firstName: true,
+                        lastName: true,
+                        email: true,
+                    },
+                },
                 students: {
-                    where: { isDeleted: false },
+                    where: {
+                        isDeleted: false,
+                        ...(!isAdmin ? { createdById: req.user?.userId } : {}),
+                    },
                     select: {
                         id: true,
                         firstName: true,
@@ -93,6 +124,9 @@ async function getBatchById(req, res) {
         });
         if (!batch) {
             return (0, response_js_1.errorResponse)(res, 'Batch not found', 404);
+        }
+        if (!isAdmin && batch.createdById !== req.user?.userId) {
+            return (0, response_js_1.errorResponse)(res, 'Access denied to another user\'s batch.', 403);
         }
         const totalStudents = batch.students.length;
         const activeStudents = batch.students.filter((s) => s.status === 'ACTIVE').length;
@@ -118,20 +152,38 @@ async function getBatchById(req, res) {
 async function createBatch(req, res) {
     try {
         const { name, status } = req.body;
-        const existingBatch = await prisma_js_1.prisma.batch.findUnique({ where: { name } });
-        if (existingBatch) {
-            return (0, response_js_1.errorResponse)(res, `Batch with name '${name}' already exists.`, 409);
-        }
-        const newBatch = await prisma_js_1.prisma.batch.create({
-            data: {
-                name,
-                status: status || 'ACTIVE',
-                createdById: req.user?.userId || null,
-            },
-            include: {
-                createdBy: { select: { firstName: true, lastName: true, email: true } },
+        const cleanName = String(name || '').trim();
+        const ownerId = req.user?.userId || null;
+        const existingBatch = await prisma_js_1.prisma.batch.findFirst({
+            where: {
+                name: cleanName,
+                createdById: ownerId,
             },
         });
+        if (existingBatch && !existingBatch.isDeleted) {
+            return (0, response_js_1.errorResponse)(res, `Batch with name '${cleanName}' already exists.`, 409);
+        }
+        const newBatch = existingBatch
+            ? await prisma_js_1.prisma.batch.update({
+                where: { id: existingBatch.id },
+                data: {
+                    status: status || 'ACTIVE',
+                    isDeleted: false,
+                },
+                include: {
+                    createdBy: { select: { id: true, username: true, firstName: true, lastName: true, email: true } },
+                },
+            })
+            : await prisma_js_1.prisma.batch.create({
+                data: {
+                    name: cleanName,
+                    status: status || 'ACTIVE',
+                    createdById: ownerId,
+                },
+                include: {
+                    createdBy: { select: { id: true, username: true, firstName: true, lastName: true, email: true } },
+                },
+            });
         await (0, audit_js_1.createAuditLog)({
             actorId: req.user?.userId,
             action: 'BATCH_CREATE',
@@ -155,16 +207,26 @@ async function updateBatch(req, res) {
         if (!existingBatch) {
             return (0, response_js_1.errorResponse)(res, 'Batch not found', 404);
         }
-        if (name && name !== existingBatch.name) {
-            const nameConflict = await prisma_js_1.prisma.batch.findUnique({ where: { name } });
+        if (req.user?.role !== 'ADMIN' && existingBatch.createdById !== req.user?.userId) {
+            return (0, response_js_1.errorResponse)(res, 'You can only update your own batches.', 403);
+        }
+        const cleanName = name ? String(name).trim() : undefined;
+        if (cleanName && cleanName !== existingBatch.name) {
+            const nameConflict = await prisma_js_1.prisma.batch.findFirst({
+                where: {
+                    name: cleanName,
+                    createdById: existingBatch.createdById,
+                    id: { not: id },
+                },
+            });
             if (nameConflict) {
-                return (0, response_js_1.errorResponse)(res, `Batch name '${name}' is already taken.`, 409);
+                return (0, response_js_1.errorResponse)(res, `Batch name '${cleanName}' is already taken.`, 409);
             }
         }
         const updated = await prisma_js_1.prisma.batch.update({
             where: { id },
             data: {
-                ...(name ? { name } : {}),
+                ...(cleanName ? { name: cleanName } : {}),
                 ...(status ? { status } : {}),
             },
         });
@@ -187,6 +249,13 @@ async function updateBatchStatus(req, res) {
     try {
         const { id } = req.params;
         const { status } = req.body;
+        const existingBatch = await prisma_js_1.prisma.batch.findFirst({ where: { id, isDeleted: false } });
+        if (!existingBatch) {
+            return (0, response_js_1.errorResponse)(res, 'Batch not found', 404);
+        }
+        if (req.user?.role !== 'ADMIN' && existingBatch.createdById !== req.user?.userId) {
+            return (0, response_js_1.errorResponse)(res, 'You can only update your own batches.', 403);
+        }
         const updated = await prisma_js_1.prisma.batch.update({
             where: { id },
             data: { status },
@@ -208,6 +277,9 @@ async function updateBatchStatus(req, res) {
 }
 async function deleteBatch(req, res) {
     try {
+        if (req.user?.role !== 'ADMIN') {
+            return (0, response_js_1.errorResponse)(res, 'Only Admin can delete batches.', 403);
+        }
         const { id } = req.params;
         const batch = await prisma_js_1.prisma.batch.findUnique({
             where: { id },

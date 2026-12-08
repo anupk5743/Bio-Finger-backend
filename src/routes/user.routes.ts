@@ -5,7 +5,7 @@ import {
   createUser,
   updateUser,
   updateUserStatus,
-  updateUserRole,
+  updateUserPermissions,
   deleteUser,
   getRoles,
 } from '../controllers/user.controller.js';
@@ -16,20 +16,21 @@ import {
   createUserSchema,
   updateUserSchema,
   updateStatusSchema,
-  updateRoleSchema,
+  updatePermissionsSchema,
 } from '../validators/user.validators.js';
 
 const router = Router();
 
 router.use(authenticateToken);
+router.use(requireRole('ADMIN'));
 
-router.get('/roles', requireRole('SUPER_ADMIN', 'ADMIN'), getRoles);
-router.get('/', requireRole('SUPER_ADMIN', 'ADMIN'), getUsers);
-router.get('/:id', requireRole('SUPER_ADMIN', 'ADMIN'), getUserById);
-router.post('/', requireRole('SUPER_ADMIN', 'ADMIN'), validateRequest(createUserSchema), createUser);
-router.put('/:id', requireRole('SUPER_ADMIN', 'ADMIN'), validateRequest(updateUserSchema), updateUser);
-router.patch('/:id/status', requireRole('SUPER_ADMIN', 'ADMIN'), validateRequest(updateStatusSchema), updateUserStatus);
-router.patch('/:id/role', requireRole('SUPER_ADMIN', 'ADMIN'), validateRequest(updateRoleSchema), updateUserRole);
-router.delete('/:id', requireRole('SUPER_ADMIN', 'ADMIN'), deleteUser);
+router.get('/roles', getRoles);
+router.get('/', getUsers);
+router.get('/:id', getUserById);
+router.post('/', validateRequest(createUserSchema), createUser);
+router.put('/:id', validateRequest(updateUserSchema), updateUser);
+router.patch('/:id/status', validateRequest(updateStatusSchema), updateUserStatus);
+router.patch('/:id/permissions', validateRequest(updatePermissionsSchema), updateUserPermissions);
+router.delete('/:id', deleteUser);
 
 export default router;

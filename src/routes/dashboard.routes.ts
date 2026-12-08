@@ -6,10 +6,12 @@ import {
   getRecentActivities,
 } from '../controllers/dashboard.controller.js';
 import { authenticateToken } from '../middleware/auth.js';
+import { requirePermission } from '../middleware/rbac.js';
 
 const router = Router();
 
 router.use(authenticateToken);
+router.use(requirePermission('dashboard'));
 
 router.get('/summary', getDashboardSummary);
 router.get('/student-statistics', getStudentStatistics);

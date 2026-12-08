@@ -2,12 +2,15 @@ import { Request, Response, NextFunction } from 'express';
 import { verifyAccessToken, TokenPayload } from '../utils/jwt.js';
 import { errorResponse } from '../utils/response.js';
 import { prisma } from '../config/prisma.js';
+import { parseUserPermissions, UserPermissions } from '../constants/permissions.js';
 
 export interface AuthenticatedRequest extends Request {
   user?: TokenPayload & {
+    username: string;
     firstName?: string;
     lastName?: string;
     status?: string;
+    permissions: UserPermissions;
   };
 }
 
@@ -42,11 +45,13 @@ export async function authenticateToken(
 
     req.user = {
       userId: user.id,
+      username: user.username,
       email: user.email,
       role: user.role.name,
       firstName: user.firstName,
       lastName: user.lastName,
       status: user.status,
+      permissions: parseUserPermissions(user.permissions, user.role.name),
     };
 
     next();

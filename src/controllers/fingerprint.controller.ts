@@ -6,6 +6,10 @@ import { AuthenticatedRequest } from '../middleware/auth.js';
 import { createAuditLog } from '../utils/audit.js';
 import { deviceBridge } from '../services/deviceBridge.service.js';
 import { encryptBiometric, decryptBiometric } from '../utils/crypto.js';
+import {
+  assertCanEnrollBiometrics,
+  BiometricAuthError,
+} from '../services/biometricAuth.service.js';
 
 function extractPreviewImage(encryptedData: string | null | undefined): string | null {
   if (!encryptedData) return null;
@@ -69,6 +73,10 @@ export async function getStudentFingerprints(req: AuthenticatedRequest, res: Res
       return errorResponse(res, 'Student not found', 404);
     }
 
+    if (req.user?.role !== 'ADMIN' && student.createdById !== req.user?.userId) {
+      return errorResponse(res, 'Access denied to another user\'s student fingerprints.', 403);
+    }
+
     // Map each of the 3 slots: FINGER_1, FINGER_2, FINGER_3
     const slots = ['FINGER_1', 'FINGER_2', 'FINGER_3'].map((slot) => {
       const existing = student.fingerprints.find((f) => f.fingerIndex === slot);
@@ -115,6 +123,10 @@ export async function enrollFingerprint(req: AuthenticatedRequest, res: Response
       return errorResponse(res, 'Student not found', 404);
     }
 
+    if (req.user?.role !== 'ADMIN' && student.createdById !== req.user?.userId) {
+      return errorResponse(res, 'You can only enroll fingerprints for your own students.', 403);
+    }
+
     // Generate cryptographic hash of template
     const templateHash = crypto.createHash('sha256').update(biometricData).digest('hex');
 
@@ -125,40 +137,52 @@ export async function enrollFingerprint(req: AuthenticatedRequest, res: Response
     });
     const encryptedData = encryptBiometric(payloadToEncrypt);
 
-    // Upsert fingerprint record for student + fingerIndex
-    const fingerprint = await prisma.fingerprint.upsert({
-      where: {
-        studentId_fingerIndex: {
+    // Upsert fingerprint record inside transaction with atomic biometric authorization check
+    const fingerprint = await prisma.$transaction(async (tx) => {
+      if (req.user) {
+        await assertCanEnrollBiometrics(tx, {
+          userId: req.user.userId,
+          userRole: req.user.role,
+          batchId: student.batchId,
+          existingStudentId: studentId,
+          hasBiometricPermission: req.user.permissions?.biometricRegister === true,
+        });
+      }
+
+      return tx.fingerprint.upsert({
+        where: {
+          studentId_fingerIndex: {
+            studentId,
+            fingerIndex,
+          },
+        },
+        update: {
+          templateHash,
+          encryptedData,
+          qualityScore: qualityScore || 85,
+          deviceModel: deviceModel || 'MFS100',
+          isEnrolled: true,
+        },
+        create: {
           studentId,
           fingerIndex,
+          templateHash,
+          encryptedData,
+          qualityScore: qualityScore || 85,
+          deviceModel: deviceModel || 'MFS100',
+          isEnrolled: true,
         },
-      },
-      update: {
-        templateHash,
-        encryptedData,
-        qualityScore: qualityScore || 85,
-        deviceModel: deviceModel || 'MFS100',
-        isEnrolled: true,
-      },
-      create: {
-        studentId,
-        fingerIndex,
-        templateHash,
-        encryptedData,
-        qualityScore: qualityScore || 85,
-        deviceModel: deviceModel || 'MFS100',
-        isEnrolled: true,
-      },
-      select: {
-        id: true,
-        studentId: true,
-        fingerIndex: true,
-        qualityScore: true,
-        deviceModel: true,
-        isEnrolled: true,
-        createdAt: true,
-        updatedAt: true,
-      },
+        select: {
+          id: true,
+          studentId: true,
+          fingerIndex: true,
+          qualityScore: true,
+          deviceModel: true,
+          isEnrolled: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      });
     });
 
     await createAuditLog({
@@ -178,12 +202,19 @@ export async function enrollFingerprint(req: AuthenticatedRequest, res: Response
     return successResponse(res, fingerprint, `Fingerprint ${fingerIndex} enrolled successfully`, 201);
   } catch (error: any) {
     console.error('[Fingerprint Controller] enrollFingerprint error:', error);
+    if (error instanceof BiometricAuthError) {
+      return errorResponse(res, error.message, error.statusCode);
+    }
     return errorResponse(res, 'Failed to enroll fingerprint', 500);
   }
 }
 
 export async function deleteFingerprint(req: AuthenticatedRequest, res: Response) {
   try {
+    if (req.user?.role !== 'ADMIN') {
+      return errorResponse(res, 'Only Admin can delete fingerprint records.', 403);
+    }
+
     const { id } = req.params;
 
     const existing = await prisma.fingerprint.findUnique({

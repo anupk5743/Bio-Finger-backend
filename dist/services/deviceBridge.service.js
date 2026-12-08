@@ -9,15 +9,14 @@ const https_1 = __importDefault(require("https"));
 const url_1 = require("url");
 class DeviceBridgeService {
     candidateUrls = [
-        'https://localhost:8003/mfs100',
-        'http://localhost:8003/mfs100',
         'https://127.0.0.1:8003/mfs100',
         'http://127.0.0.1:8003/mfs100',
+        'https://localhost:8003/mfs100',
+        'http://localhost:8003/mfs100',
         'https://localhost:8004/mfs100',
         'http://localhost:8004/mfs100',
-        'http://127.0.0.1:8004',
     ];
-    activeBaseUrl = 'https://localhost:8003/mfs100';
+    activeBaseUrl = 'https://127.0.0.1:8003/mfs100';
     port = 8003;
     /**
      * Raw HTTP/HTTPS request with SSL certificate verification disabled

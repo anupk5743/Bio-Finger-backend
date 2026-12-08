@@ -6,11 +6,13 @@ import { createAuditLog } from '../utils/audit.js';
 
 export async function exportStudents(req: AuthenticatedRequest, res: Response) {
   try {
+    const isAdmin = req.user?.role === 'ADMIN';
     const format = ((req.query.format as string) || 'xlsx').toLowerCase();
     const batchId = req.query.batchId as string;
     const status = req.query.status as string;
 
     const where: any = { isDeleted: false };
+    if (!isAdmin) where.createdById = req.user?.userId;
     if (batchId) where.batchId = batchId;
     if (status) where.status = status;
 
@@ -27,17 +29,13 @@ export async function exportStudents(req: AuthenticatedRequest, res: Response) {
     const worksheet = workbook.addWorksheet('Students List');
 
     worksheet.columns = [
-      { header: 'S.No', key: 'sno', width: 8 },
-      { header: 'First Name', key: 'firstName', width: 20 },
-      { header: 'Last Name', key: 'lastName', width: 20 },
-      { header: 'Mobile Number', key: 'mobileNumber', width: 16 },
-      { header: 'Email', key: 'email', width: 28 },
-      { header: 'Batch', key: 'batch', width: 20 },
-      { header: 'Status', key: 'status', width: 12 },
-      { header: 'Finger 1 Enrolled', key: 'f1', width: 18 },
-      { header: 'Finger 2 Enrolled', key: 'f2', width: 18 },
-      { header: 'Finger 3 Enrolled', key: 'f3', width: 18 },
-      { header: 'Registered Date', key: 'createdAt', width: 22 },
+      { header: 'S.NO', key: 'sno', width: 10 },
+      { header: 'NAME', key: 'name', width: 28 },
+      { header: 'BATCH', key: 'batch', width: 22 },
+      { header: 'STATUS', key: 'status', width: 15 },
+      { header: 'FINGER 1', key: 'f1', width: 20 },
+      { header: 'FINGER 2', key: 'f2', width: 20 },
+      { header: 'FINGER 3', key: 'f3', width: 20 },
     ];
 
     // Style header row
@@ -55,16 +53,12 @@ export async function exportStudents(req: AuthenticatedRequest, res: Response) {
 
       worksheet.addRow({
         sno: idx + 1,
-        firstName: s.firstName,
-        lastName: s.lastName,
-        mobileNumber: s.mobileNumber,
-        email: s.email || 'N/A',
+        name: `${s.firstName} ${s.lastName}`.trim() + (s.mobileNumber ? ` (${s.mobileNumber})` : ''),
         batch: s.batch?.name || 'Unassigned',
         status: s.status,
         f1: f1?.isEnrolled ? `Enrolled (${f1.qualityScore}%)` : 'Not Enrolled',
         f2: f2?.isEnrolled ? `Enrolled (${f2.qualityScore}%)` : 'Not Enrolled',
         f3: f3?.isEnrolled ? `Enrolled (${f3.qualityScore}%)` : 'Not Enrolled',
-        createdAt: s.createdAt.toISOString().replace('T', ' ').substring(0, 19),
       });
     });
 
@@ -94,14 +88,24 @@ export async function exportStudents(req: AuthenticatedRequest, res: Response) {
 
 export async function exportBatches(req: AuthenticatedRequest, res: Response) {
   try {
+    const isAdmin = req.user?.role === 'ADMIN';
     const format = ((req.query.format as string) || 'xlsx').toLowerCase();
 
+    const where: any = { isDeleted: false };
+    if (!isAdmin) where.createdById = req.user?.userId;
+
     const batches = await prisma.batch.findMany({
-      where: { isDeleted: false },
+      where,
       orderBy: { createdAt: 'desc' },
       include: {
         createdBy: { select: { firstName: true, lastName: true } },
-        students: { where: { isDeleted: false }, select: { status: true } },
+        students: {
+          where: {
+            isDeleted: false,
+            ...(!isAdmin ? { createdById: req.user?.userId } : {}),
+          },
+          select: { status: true },
+        },
       },
     });
 
@@ -170,7 +174,7 @@ export async function exportUsers(req: AuthenticatedRequest, res: Response) {
     const format = ((req.query.format as string) || 'xlsx').toLowerCase();
 
     const users = await prisma.user.findMany({
-      where: { isDeleted: false },
+      where: { isDeleted: false, role: { name: 'USER' } },
       orderBy: { createdAt: 'desc' },
       include: { role: { select: { name: true } } },
     });

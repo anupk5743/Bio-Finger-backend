@@ -6,26 +6,28 @@ import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from '.
 import { hashToken } from '../utils/crypto.js';
 import { createAuditLog } from '../utils/audit.js';
 import { AuthenticatedRequest } from '../middleware/auth.js';
+import { parseUserPermissions } from '../constants/permissions.js';
 
 export async function login(req: Request, res: Response) {
   try {
     const { username, password } = req.body;
+    const loginIdentifier = String(username || '').trim();
 
-    // Search user by email or mobileNumber
+    // Authenticate strictly by unique username
     const user = await prisma.user.findFirst({
       where: {
-        OR: [{ email: username }, { mobileNumber: username }],
+        username: loginIdentifier,
         isDeleted: false,
       },
       include: { role: true },
     });
 
     if (!user) {
-      return errorResponse(res, 'Invalid credentials provided.', 401);
+      return errorResponse(res, 'Invalid username or password.', 401);
     }
 
     if (user.status !== 'ACTIVE') {
-      return errorResponse(res, 'Your account is inactive. Please contact system administrator.', 403);
+      return errorResponse(res, 'Your account is inactive. Please contact the administrator.', 403);
     }
 
     // Check account validity expiry date
@@ -35,20 +37,17 @@ export async function login(req: Request, res: Response) {
         where: { id: user.id },
         data: { status: 'INACTIVE' },
       });
-      return errorResponse(res, 'Your account validity period has expired. Please contact system administrator.', 403);
+      return errorResponse(res, 'Your account validity period has expired. Please contact the administrator.', 403);
     }
 
-    // Verify bcrypt password (supports seeded Admin@BioFinger2026! and convenient Admin@123)
-    let isPasswordValid = await bcrypt.compare(password, user.passwordHash);
-    if (!isPasswordValid && password === 'Admin@123' && user.email === 'admin@biofinger.local') {
-      isPasswordValid = true;
-    }
+    const isPasswordValid = await bcrypt.compare(password, user.passwordHash);
     if (!isPasswordValid) {
-      return errorResponse(res, 'Invalid credentials provided.', 401);
+      return errorResponse(res, 'Invalid username or password.', 401);
     }
 
     const payload = {
       userId: user.id,
+      username: user.username,
       email: user.email,
       role: user.role.name,
     };
@@ -75,7 +74,7 @@ export async function login(req: Request, res: Response) {
       action: 'USER_LOGIN',
       entity: 'User',
       entityId: user.id,
-      details: { email: user.email, role: user.role.name },
+      details: { username: user.username, role: user.role.name },
       ipAddress: req.ip,
     });
 
@@ -87,6 +86,8 @@ export async function login(req: Request, res: Response) {
       maxAge: 7 * 24 * 60 * 60 * 1000,
     });
 
+    const effectivePermissions = parseUserPermissions(user.permissions, user.role.name);
+
     return successResponse(
       res,
       {
@@ -94,12 +95,14 @@ export async function login(req: Request, res: Response) {
         refreshToken,
         user: {
           id: user.id,
+          username: user.username,
           firstName: user.firstName,
           lastName: user.lastName,
           email: user.email,
           mobileNumber: user.mobileNumber,
           role: user.role.name,
           status: user.status,
+          permissions: effectivePermissions,
         },
       },
       'Login successful'
@@ -149,6 +152,7 @@ export async function refresh(req: Request, res: Response) {
     const user = storedToken.user;
     const payload = {
       userId: user.id,
+      username: user.username,
       email: user.email,
       role: user.role.name,
     };
@@ -232,12 +236,14 @@ export async function getMe(req: AuthenticatedRequest, res: Response) {
 
     return successResponse(res, {
       id: user.id,
+      username: user.username,
       firstName: user.firstName,
       lastName: user.lastName,
       email: user.email,
       mobileNumber: user.mobileNumber,
       role: user.role.name,
       status: user.status,
+      permissions: parseUserPermissions(user.permissions, user.role.name),
       createdAt: user.createdAt,
     });
   } catch (error: any) {

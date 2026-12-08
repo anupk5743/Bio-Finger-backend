@@ -14,22 +14,24 @@ const response_js_1 = require("../utils/response.js");
 const jwt_js_1 = require("../utils/jwt.js");
 const crypto_js_1 = require("../utils/crypto.js");
 const audit_js_1 = require("../utils/audit.js");
+const permissions_js_1 = require("../constants/permissions.js");
 async function login(req, res) {
     try {
         const { username, password } = req.body;
-        // Search user by email or mobileNumber
+        const loginIdentifier = String(username || '').trim();
+        // Authenticate strictly by unique username
         const user = await prisma_js_1.prisma.user.findFirst({
             where: {
-                OR: [{ email: username }, { mobileNumber: username }],
+                username: loginIdentifier,
                 isDeleted: false,
             },
             include: { role: true },
         });
         if (!user) {
-            return (0, response_js_1.errorResponse)(res, 'Invalid credentials provided.', 401);
+            return (0, response_js_1.errorResponse)(res, 'Invalid username or password.', 401);
         }
         if (user.status !== 'ACTIVE') {
-            return (0, response_js_1.errorResponse)(res, 'Your account is inactive. Please contact system administrator.', 403);
+            return (0, response_js_1.errorResponse)(res, 'Your account is inactive. Please contact the administrator.', 403);
         }
         // Check account validity expiry date
         const accountValidUntil = user.validUntil;
@@ -38,18 +40,15 @@ async function login(req, res) {
                 where: { id: user.id },
                 data: { status: 'INACTIVE' },
             });
-            return (0, response_js_1.errorResponse)(res, 'Your account validity period has expired. Please contact system administrator.', 403);
+            return (0, response_js_1.errorResponse)(res, 'Your account validity period has expired. Please contact the administrator.', 403);
         }
-        // Verify bcrypt password (supports seeded Admin@BioFinger2026! and convenient Admin@123)
-        let isPasswordValid = await bcryptjs_1.default.compare(password, user.passwordHash);
-        if (!isPasswordValid && password === 'Admin@123' && user.email === 'admin@biofinger.local') {
-            isPasswordValid = true;
-        }
+        const isPasswordValid = await bcryptjs_1.default.compare(password, user.passwordHash);
         if (!isPasswordValid) {
-            return (0, response_js_1.errorResponse)(res, 'Invalid credentials provided.', 401);
+            return (0, response_js_1.errorResponse)(res, 'Invalid username or password.', 401);
         }
         const payload = {
             userId: user.id,
+            username: user.username,
             email: user.email,
             role: user.role.name,
         };
@@ -72,7 +71,7 @@ async function login(req, res) {
             action: 'USER_LOGIN',
             entity: 'User',
             entityId: user.id,
-            details: { email: user.email, role: user.role.name },
+            details: { username: user.username, role: user.role.name },
             ipAddress: req.ip,
         });
         // Set HTTP-only cookie for refresh token
@@ -82,17 +81,20 @@ async function login(req, res) {
             sameSite: 'lax',
             maxAge: 7 * 24 * 60 * 60 * 1000,
         });
+        const effectivePermissions = (0, permissions_js_1.parseUserPermissions)(user.permissions, user.role.name);
         return (0, response_js_1.successResponse)(res, {
             accessToken,
             refreshToken,
             user: {
                 id: user.id,
+                username: user.username,
                 firstName: user.firstName,
                 lastName: user.lastName,
                 email: user.email,
                 mobileNumber: user.mobileNumber,
                 role: user.role.name,
                 status: user.status,
+                permissions: effectivePermissions,
             },
         }, 'Login successful');
     }
@@ -136,6 +138,7 @@ async function refresh(req, res) {
         const user = storedToken.user;
         const payload = {
             userId: user.id,
+            username: user.username,
             email: user.email,
             role: user.role.name,
         };
@@ -206,12 +209,14 @@ async function getMe(req, res) {
         }
         return (0, response_js_1.successResponse)(res, {
             id: user.id,
+            username: user.username,
             firstName: user.firstName,
             lastName: user.lastName,
             email: user.email,
             mobileNumber: user.mobileNumber,
             role: user.role.name,
             status: user.status,
+            permissions: (0, permissions_js_1.parseUserPermissions)(user.permissions, user.role.name),
             createdAt: user.createdAt,
         });
     }
