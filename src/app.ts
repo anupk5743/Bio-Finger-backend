@@ -45,6 +45,8 @@ const allowedOrigins = [
   'http://localhost:5174',
   'http://localhost:3000',
   'http://127.0.0.1:5173',
+  'https://www.privartan.com',
+  'https://privartan.com',
   'https://bio-finger-mxua.vercel.app',
   'https://bio-finger-i8l9.vercel.app',
   'https://bio-finger-nfn8.vercel.app',
