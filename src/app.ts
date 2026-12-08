@@ -33,20 +33,28 @@ app.use(
 // 2. CORS CONFIGURATION
 // ==========================================
 
-const configuredOrigins = config.clientUrl
-  ? config.clientUrl
-    .split(',')
-    .map((url) => url.trim())
-    .filter(Boolean)
-  : [];
+const configuredOrigins = [
+  config.clientUrl,
+  process.env.CLIENT_URL,
+  process.env.FRONTEND_URL,
+]
+  .filter((value): value is string => Boolean(value))
+  .flatMap((value) =>
+    value.split(',').map((url) => url.trim().replace(/\/$/, ''))
+  );
 
 const allowedOrigins = [
+  // Local development
   'http://localhost:5173',
   'http://localhost:5174',
   'http://localhost:3000',
   'http://127.0.0.1:5173',
+
+  // Production custom domains
   'https://www.privartan.com',
   'https://privartan.com',
+
+  // Previous Vercel deployments
   'https://bio-finger-mxua.vercel.app',
   'https://bio-finger-i8l9.vercel.app',
   'https://bio-finger-nfn8.vercel.app',
@@ -58,34 +66,48 @@ const allowedOrigins = [
   'https://bio-finger-z91y.vercel.app',
   'https://bio-finger-tsd3.vercel.app',
   'https://bio-finger-jrv7-6dfov351w-anupk5743s-projects.vercel.app',
-  // Previously configured frontend domains
 
-  // Additional configured origins from environment
+  // Environment configured origins
   ...configuredOrigins,
 ];
 
+// Remove duplicate origins
+const uniqueAllowedOrigins = [...new Set(allowedOrigins)];
+
 const isOriginAllowed = (origin: string): boolean => {
-  if (allowedOrigins.includes(origin)) return true;
-  // Allow any bio-finger vercel deployment or cloudflare tunnel
-  if (/^https:\/\/bio-finger.*\.vercel\.app$/.test(origin)) return true;
-  if (/^https:\/\/.*\.trycloudflare\.com$/.test(origin)) return true;
+  const normalizedOrigin = origin.replace(/\/$/, '');
+
+  if (uniqueAllowedOrigins.includes(normalizedOrigin)) {
+    return true;
+  }
+
+  // Allow Bio Finger Vercel deployments
+  if (/^https:\/\/bio-finger.*\.vercel\.app$/.test(normalizedOrigin)) {
+    return true;
+  }
+
+  // Allow Cloudflare Quick Tunnels
+  if (/^https:\/\/.*\.trycloudflare\.com$/.test(normalizedOrigin)) {
+    return true;
+  }
+
   return false;
 };
 
 const corsOptions: cors.CorsOptions = {
   origin: (origin, callback) => {
-    // Allow requests without Origin header (Postman, curl)
+    // Requests without Origin header (Postman / curl)
     if (!origin) {
       return callback(null, true);
     }
 
-    // Allow explicitly configured or matching patterns
     if (isOriginAllowed(origin)) {
       return callback(null, true);
     }
 
-    // Reject unauthorized browser origins
-    return callback(new Error(`CORS origin not allowed: ${origin}`));
+    console.error('[CORS BLOCKED]:', origin);
+
+    return callback(null, false);
   },
 
   credentials: true,
@@ -115,11 +137,8 @@ const corsOptions: cors.CorsOptions = {
   maxAge: 86400,
 };
 
-// Apply CORS middleware
+// Apply CORS before routes and other request handlers
 app.use(cors(corsOptions));
-
-// Handle preflight requests
-app.options('*', cors(corsOptions));
 
 // ==========================================
 // 3. BODY PARSING MIDDLEWARE
@@ -202,10 +221,15 @@ app.get('/', healthHandler);
 // 6. API ROUTES
 // ==========================================
 
-// Support both /api and /api/v1 to prevent 404 when clients call either prefix
+// Support both /api and /api/v1
 app.use('/api', apiRoutes);
 app.use('/api/v1', apiRoutes);
-if (config.apiPrefix && config.apiPrefix !== '/api' && config.apiPrefix !== '/api/v1') {
+
+if (
+  config.apiPrefix &&
+  config.apiPrefix !== '/api' &&
+  config.apiPrefix !== '/api/v1'
+) {
   app.use(config.apiPrefix, apiRoutes);
 }
 
