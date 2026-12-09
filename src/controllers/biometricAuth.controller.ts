@@ -14,12 +14,10 @@ export async function listBiometricAuthorizations(
 ) {
   try {
     const userId = (req.query.userId as string) || '';
-    const batchId = (req.query.batchId as string) || '';
     const status = (req.query.status as string) || '';
 
     const where: any = {};
     if (userId) where.userId = userId;
-    if (batchId) where.batchId = batchId;
     if (status) where.status = status;
 
     const records = await prisma.biometricAuthorization.findMany({
@@ -35,40 +33,21 @@ export async function listBiometricAuthorizations(
             isDeleted: true,
           },
         },
-        batch: {
-          select: {
-            id: true,
-            name: true,
-            status: true,
-            isDeleted: true,
-            createdById: true,
-            createdBy: {
-              select: {
-                id: true,
-                username: true,
-                firstName: true,
-                lastName: true,
-              },
-            },
-          },
-        },
       },
       orderBy: { updatedAt: 'desc' },
     });
 
     const enriched = await Promise.all(
       records
-        .filter((r) => !r.user.isDeleted && !r.batch.isDeleted)
+        .filter((r) => !r.user.isDeleted)
         .map(async (r) => {
           const registeredCandidates = await getRegisteredCandidatesCount(
             prisma,
-            r.userId,
-            r.batchId
+            r.userId
           );
           return {
             id: r.id,
             userId: r.userId,
-            batchId: r.batchId,
             maxCandidates: r.maxCandidates,
             registeredCandidates,
             remainingCandidates: Math.max(0, r.maxCandidates - registeredCandidates),
@@ -81,13 +60,6 @@ export async function listBiometricAuthorizations(
               username: r.user.username,
               fullName: `${r.user.firstName} ${r.user.lastName}`.trim(),
               status: r.user.status,
-            },
-            batch: {
-              id: r.batch.id,
-              name: r.batch.name,
-              status: r.batch.status,
-              createdById: r.batch.createdById,
-              createdByUsername: r.batch.createdBy?.username || null,
             },
           };
         })
@@ -109,10 +81,7 @@ export async function assignBiometricAuthorizations(
   res: Response
 ) {
   try {
-    const { userId, batchIds, batchId, maxCandidates, status } = req.body;
-    const targetBatchIds: string[] = Array.from(
-      new Set([...(batchIds || []), ...(batchId ? [batchId] : [])])
-    );
+    const { userId, maxCandidates, status } = req.body;
 
     const targetUser = await prisma.user.findFirst({
       where: { id: userId, isDeleted: false },
@@ -127,49 +96,21 @@ export async function assignBiometricAuthorizations(
       return errorResponse(res, 'Biometric authorization limits apply only to Normal Users.', 400);
     }
 
-    const batches = await prisma.batch.findMany({
-      where: { id: { in: targetBatchIds }, isDeleted: false },
-      select: { id: true, name: true, createdById: true },
-    });
-
-    if (batches.length !== targetBatchIds.length) {
-      return errorResponse(res, 'One or more selected batches do not exist or have been deleted.', 400);
-    }
-
-    const foreignBatch = batches.find(
-      (b) => b.createdById !== null && b.createdById !== userId
-    );
-    if (foreignBatch) {
-      return errorResponse(
-        res,
-        `Batch '${foreignBatch.name}' belongs to another user and cannot be assigned to '${targetUser.username}'.`,
-        400
-      );
-    }
-
-    const saved = await prisma.$transaction(async (tx) => {
-      const results = [];
-      for (const bId of targetBatchIds) {
-        const record = await tx.biometricAuthorization.upsert({
-          where: {
-            userId_batchId: { userId, batchId: bId },
-          },
-          update: {
-            maxCandidates,
-            status: status || 'ACTIVE',
-            approvedById: req.user?.userId || null,
-          },
-          create: {
-            userId,
-            batchId: bId,
-            maxCandidates,
-            status: status || 'ACTIVE',
-            approvedById: req.user?.userId || null,
-          },
-        });
-        results.push(record);
-      }
-      return results;
+    const saved = await prisma.biometricAuthorization.upsert({
+      where: { userId },
+      update: {
+        maxCandidates,
+        status: status || 'ACTIVE',
+        batchId: null,
+        approvedById: req.user?.userId || null,
+      },
+      create: {
+        userId,
+        batchId: null,
+        maxCandidates,
+        status: status || 'ACTIVE',
+        approvedById: req.user?.userId || null,
+      },
     });
 
     await createAuditLog({
@@ -179,7 +120,6 @@ export async function assignBiometricAuthorizations(
       entityId: userId,
       details: {
         username: targetUser.username,
-        batchIds: targetBatchIds,
         maxCandidates,
         status: status || 'ACTIVE',
       },
@@ -189,7 +129,7 @@ export async function assignBiometricAuthorizations(
     return successResponse(
       res,
       saved,
-      `Biometric authorization saved for ${saved.length} batch(es)`,
+      `Biometric authorization saved for '${targetUser.username}'`,
       201
     );
   } catch (error: any) {
@@ -208,7 +148,7 @@ export async function updateBiometricAuthorization(
 
     const existing = await prisma.biometricAuthorization.findUnique({
       where: { id },
-      include: { user: { select: { username: true } }, batch: { select: { name: true } } },
+      include: { user: { select: { username: true } } },
     });
 
     if (!existing) {
@@ -220,6 +160,7 @@ export async function updateBiometricAuthorization(
       data: {
         ...(maxCandidates !== undefined ? { maxCandidates } : {}),
         ...(status !== undefined ? { status } : {}),
+        batchId: null,
         approvedById: req.user?.userId || existing.approvedById,
       },
     });
@@ -231,7 +172,6 @@ export async function updateBiometricAuthorization(
       entityId: id,
       details: {
         username: existing.user.username,
-        batchName: existing.batch.name,
         previousLimit: existing.maxCandidates,
         newLimit: updated.maxCandidates,
         status: updated.status,
@@ -256,7 +196,7 @@ export async function updateBiometricAuthorizationStatus(
 
     const existing = await prisma.biometricAuthorization.findUnique({
       where: { id },
-      include: { user: { select: { username: true } }, batch: { select: { name: true } } },
+      include: { user: { select: { username: true } } },
     });
 
     if (!existing) {
@@ -278,7 +218,6 @@ export async function updateBiometricAuthorizationStatus(
       entityId: id,
       details: {
         username: existing.user.username,
-        batchName: existing.batch.name,
         previousStatus: existing.status,
         newStatus: status,
       },
@@ -301,7 +240,7 @@ export async function getMyBiometricSummary(
   res: Response
 ) {
   try {
-    if (!req.user) {
+    if (!req.user?.userId) {
       return errorResponse(res, 'Unauthorized', 401);
     }
 
@@ -309,10 +248,10 @@ export async function getMyBiometricSummary(
     return successResponse(
       res,
       summary,
-      'Biometric authorization summary retrieved successfully'
+      'User biometric summary retrieved successfully'
     );
   } catch (error: any) {
-    console.error('[BiometricAuth Controller] my-summary error:', error);
-    return errorResponse(res, 'Failed to fetch biometric summary', 500);
+    console.error('[BiometricAuth Controller] summary error:', error);
+    return errorResponse(res, 'Failed to load biometric quota summary', 500);
   }
 }

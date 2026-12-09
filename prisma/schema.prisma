@@ -75,22 +75,21 @@ model Batch {
 }
 
 model BiometricAuthorization {
-  id           String   @id @default(uuid())
-  userId       String
-  user         User     @relation("UserBiometricAuthorizations", fields: [userId], references: [id], onUpdate: NoAction, onDelete: NoAction)
-  batchId      String
-  batch        Batch    @relation(fields: [batchId], references: [id], onUpdate: NoAction, onDelete: NoAction)
+  id            String   @id @default(uuid())
+  userId        String   @unique
+  user          User     @relation("UserBiometricAuthorizations", fields: [userId], references: [id], onUpdate: NoAction, onDelete: NoAction, map: "BiometricAuthorizations_userId_fkey")
+  batchId       String?
+  batch         Batch?   @relation(fields: [batchId], references: [id], onUpdate: NoAction, onDelete: NoAction, map: "BiometricAuthorizations_batchId_fkey")
   maxCandidates Int
-  status       String   @default("ACTIVE") @db.VarChar(20) // ACTIVE, INACTIVE, REVOKED
-  approvedById String?
-  approvedBy   User?    @relation("AdminApprovedBiometrics", fields: [approvedById], references: [id], onUpdate: NoAction, onDelete: NoAction)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  status        String   @default("ACTIVE") @db.VarChar(20) // ACTIVE, INACTIVE, REVOKED
+  approvedById  String?
+  approvedBy    User?    @relation("AdminApprovedBiometrics", fields: [approvedById], references: [id], onUpdate: NoAction, onDelete: NoAction, map: "BiometricAuthorizations_approvedById_fkey")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 
-  @@unique([userId, batchId])
-  @@index([userId])
-  @@index([batchId])
-  @@index([status])
+  @@index([approvedById], map: "BiometricAuthorizations_approvedById_fkey")
+  @@index([batchId], map: "BiometricAuthorizations_batchId_idx")
+  @@index([status], map: "BiometricAuthorizations_status_idx")
   @@map("biometricauthorizations")
 }
 

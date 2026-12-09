@@ -14,11 +14,10 @@ class BiometricAuthError extends Error {
     }
 }
 exports.BiometricAuthError = BiometricAuthError;
-async function getRegisteredCandidatesCount(tx, userId, batchId) {
+async function getRegisteredCandidatesCount(tx, userId) {
     return tx.student.count({
         where: {
             createdById: userId,
-            batchId,
             isDeleted: false,
             fingerprints: {
                 some: {
@@ -29,7 +28,7 @@ async function getRegisteredCandidatesCount(tx, userId, batchId) {
     });
 }
 async function assertCanEnrollBiometrics(tx, params) {
-    const { userId, userRole, batchId, existingStudentId, hasBiometricPermission } = params;
+    const { userId, userRole, existingStudentId, hasBiometricPermission } = params;
     if (userRole === 'ADMIN') {
         return;
     }
@@ -40,17 +39,17 @@ async function assertCanEnrollBiometrics(tx, params) {
     const rows = await tx.$queryRaw `
       SELECT id, maxCandidates, status
       FROM biometricauthorizations
-      WHERE userId = ${userId} AND batchId = ${batchId}
+      WHERE userId = ${userId}
       FOR UPDATE
     `;
     const auth = rows[0];
     if (!auth) {
-        throw new BiometricAuthError('Biometric registration is not authorized for this batch. Please contact Admin for approval.', 403);
+        throw new BiometricAuthError('Biometric registration is not approved for your account. Please contact Admin for approval.', 403);
     }
     if (auth.status !== 'ACTIVE') {
-        throw new BiometricAuthError(`Biometric authorization for this batch is ${auth.status.toLowerCase()}. Please contact Admin.`, 403);
+        throw new BiometricAuthError(`Biometric authorization for your account is ${auth.status.toLowerCase()}. Please contact Admin.`, 403);
     }
-    // Updating an existing student who already has >= 1 enrolled fingerprint in this batch does NOT consume another slot
+    // Updating an existing student who already has >= 1 enrolled fingerprint does NOT consume another slot
     if (existingStudentId) {
         const existingEnrolledCount = await tx.fingerprint.count({
             where: {
@@ -60,62 +59,67 @@ async function assertCanEnrollBiometrics(tx, params) {
         });
         const existingStudent = await tx.student.findUnique({
             where: { id: existingStudentId },
-            select: { batchId: true, createdById: true },
+            select: { createdById: true },
         });
         if (existingEnrolledCount > 0 &&
             existingStudent &&
-            existingStudent.batchId === batchId &&
             existingStudent.createdById === userId) {
             return;
         }
     }
-    const registeredCount = await getRegisteredCandidatesCount(tx, userId, batchId);
+    const registeredCount = await getRegisteredCandidatesCount(tx, userId);
     if (registeredCount >= auth.maxCandidates) {
-        throw new BiometricAuthError(`Biometric candidate limit reached (${registeredCount}/${auth.maxCandidates}) for this batch. Contact Admin to increase your limit.`, 403);
+        throw new BiometricAuthError(`Biometric candidate limit reached (${registeredCount}/${auth.maxCandidates}). Contact Admin to increase your limit.`, 403);
     }
 }
 async function buildUserBiometricSummary(userId) {
-    const authorizations = await prisma_js_1.prisma.biometricAuthorization.findMany({
-        where: { userId },
-        include: {
-            batch: {
-                select: { id: true, name: true, status: true, isDeleted: true, createdById: true },
+    const [auth, totalRegistered, userBatches] = await Promise.all([
+        prisma_js_1.prisma.biometricAuthorization.findUnique({
+            where: { userId },
+        }),
+        getRegisteredCandidatesCount(prisma_js_1.prisma, userId),
+        prisma_js_1.prisma.batch.findMany({
+            where: { createdById: userId, isDeleted: false },
+            select: {
+                id: true,
+                name: true,
+                status: true,
+                updatedAt: true,
+                _count: {
+                    select: {
+                        students: {
+                            where: {
+                                createdById: userId,
+                                isDeleted: false,
+                                fingerprints: { some: { isEnrolled: true } },
+                            },
+                        },
+                    },
+                },
             },
-        },
-        orderBy: { createdAt: 'desc' },
-    });
-    const activeItems = authorizations.filter((a) => !a.batch.isDeleted && (a.batch.createdById === null || a.batch.createdById === userId));
-    const batches = await Promise.all(activeItems.map(async (auth) => {
-        const registeredCandidates = await getRegisteredCandidatesCount(prisma_js_1.prisma, userId, auth.batchId);
-        const remainingCandidates = Math.max(0, auth.maxCandidates - registeredCandidates);
-        return {
-            id: auth.id,
-            batchId: auth.batchId,
-            batchName: auth.batch.name,
-            batchStatus: auth.batch.status,
-            maxCandidates: auth.maxCandidates,
-            registeredCandidates,
-            remainingCandidates,
-            status: auth.status,
-            updatedAt: auth.updatedAt,
-        };
-    }));
-    const activeAuthorizations = batches.filter((b) => b.status === 'ACTIVE');
-    const totalApproved = activeAuthorizations.reduce((sum, b) => sum + b.maxCandidates, 0);
-    const totalRegistered = activeAuthorizations.reduce((sum, b) => sum + b.registeredCandidates, 0);
-    const totalRemaining = activeAuthorizations.reduce((sum, b) => sum + b.remainingCandidates, 0);
-    const overallStatus = activeAuthorizations.length > 0
-        ? 'ACTIVE'
-        : batches.some((b) => b.status === 'INACTIVE')
-            ? 'INACTIVE'
-            : batches.some((b) => b.status === 'REVOKED')
-                ? 'REVOKED'
-                : 'NONE';
+            orderBy: { createdAt: 'desc' },
+        }),
+    ]);
+    const totalApproved = auth && auth.status === 'ACTIVE' ? auth.maxCandidates : 0;
+    const totalRemaining = auth && auth.status === 'ACTIVE'
+        ? Math.max(0, auth.maxCandidates - totalRegistered)
+        : 0;
+    const overallStatus = auth ? auth.status : 'NONE';
     return {
         totalApproved,
         totalRegistered,
         totalRemaining,
         overallStatus,
-        batches,
+        batches: userBatches.map((b) => ({
+            id: b.id,
+            batchId: b.id,
+            batchName: b.name,
+            batchStatus: b.status,
+            maxCandidates: auth?.maxCandidates ?? 0,
+            registeredCandidates: b._count.students,
+            remainingCandidates: totalRemaining,
+            status: overallStatus,
+            updatedAt: b.updatedAt,
+        })),
     };
 }
