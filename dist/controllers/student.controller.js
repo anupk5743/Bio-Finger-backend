@@ -83,8 +83,10 @@ function getSafeStudent(student) {
         updatedAt: student.updatedAt,
     };
 }
-async function saveFingerprints(tx, studentId, fingerprints) {
-    for (const fp of fingerprints) {
+function prepareFingerprints(fingerprints) {
+    if (!fingerprints?.length)
+        return [];
+    return fingerprints.map((fp) => {
         const templateHash = crypto_1.default
             .createHash('sha256')
             .update(fp.biometricData)
@@ -94,31 +96,36 @@ async function saveFingerprints(tx, studentId, fingerprints) {
             previewImage: fp.previewImage || null,
         });
         const encryptedData = (0, crypto_js_1.encryptBiometric)(payloadToEncrypt);
-        await tx.fingerprint.upsert({
-            where: {
-                studentId_fingerIndex: {
-                    studentId,
-                    fingerIndex: fp.fingerIndex,
-                },
-            },
-            update: {
-                templateHash,
-                encryptedData,
-                qualityScore: fp.qualityScore,
-                deviceModel: fp.deviceModel,
-                isEnrolled: true,
-            },
-            create: {
+        return {
+            fingerIndex: fp.fingerIndex,
+            templateHash,
+            encryptedData,
+            qualityScore: fp.qualityScore,
+            deviceModel: fp.deviceModel,
+            isEnrolled: true,
+        };
+    });
+}
+async function saveFingerprints(tx, studentId, prepared) {
+    await Promise.all(prepared.map((fp) => tx.fingerprint.upsert({
+        where: {
+            studentId_fingerIndex: {
                 studentId,
                 fingerIndex: fp.fingerIndex,
-                templateHash,
-                encryptedData,
-                qualityScore: fp.qualityScore,
-                deviceModel: fp.deviceModel,
-                isEnrolled: true,
             },
-        });
-    }
+        },
+        update: {
+            templateHash: fp.templateHash,
+            encryptedData: fp.encryptedData,
+            qualityScore: fp.qualityScore,
+            deviceModel: fp.deviceModel,
+            isEnrolled: true,
+        },
+        create: {
+            studentId,
+            ...fp,
+        },
+    })));
 }
 // GET ALL STUDENTS
 async function getStudents(req, res) {
@@ -381,8 +388,9 @@ async function createStudent(req, res) {
         if (req.user?.role !== 'ADMIN' && batch.createdById !== req.user?.userId) {
             return (0, response_js_1.errorResponse)(res, 'You can only register students inside batches you created.', 403);
         }
+        const preparedFingerprints = prepareFingerprints(fingerprints);
         const newStudent = await prisma_js_1.prisma.$transaction(async (tx) => {
-            if (fingerprints?.length && req.user) {
+            if (preparedFingerprints.length && req.user) {
                 await (0, biometricAuth_service_js_1.assertCanEnrollBiometrics)(tx, {
                     userId: req.user.userId,
                     userRole: req.user.role,
@@ -409,11 +417,16 @@ async function createStudent(req, res) {
                     },
                 },
             });
-            if (fingerprints?.length) {
-                await saveFingerprints(tx, student.id, fingerprints);
+            if (preparedFingerprints.length) {
+                await tx.fingerprint.createMany({
+                    data: preparedFingerprints.map((fp) => ({
+                        studentId: student.id,
+                        ...fp,
+                    })),
+                });
             }
             return student;
-        });
+        }, { maxWait: 10000, timeout: 30000 });
         await (0, audit_js_1.createAuditLog)({
             actorId: req.user?.userId,
             action: 'STUDENT_CREATE',
@@ -490,8 +503,9 @@ async function updateStudent(req, res) {
             }
         }
         const targetBatchId = batchId ?? existingStudent.batchId;
+        const preparedFingerprints = prepareFingerprints(fingerprints);
         const updated = await prisma_js_1.prisma.$transaction(async (tx) => {
-            if (fingerprints?.length && req.user) {
+            if (preparedFingerprints.length && req.user) {
                 await (0, biometricAuth_service_js_1.assertCanEnrollBiometrics)(tx, {
                     userId: req.user.userId,
                     userRole: req.user.role,
@@ -527,11 +541,11 @@ async function updateStudent(req, res) {
                     },
                 },
             });
-            if (fingerprints?.length) {
-                await saveFingerprints(tx, id, fingerprints);
+            if (preparedFingerprints.length) {
+                await saveFingerprints(tx, id, preparedFingerprints);
             }
             return student;
-        });
+        }, { maxWait: 10000, timeout: 30000 });
         await (0, audit_js_1.createAuditLog)({
             actorId: req.user?.userId,
             action: 'STUDENT_UPDATE',

@@ -112,12 +112,21 @@ function getSafeStudent(student: any) {
   };
 }
 
-async function saveFingerprints(
-  tx: any,
-  studentId: string,
-  fingerprints: FingerprintInput[]
-) {
-  for (const fp of fingerprints) {
+interface PreparedFingerprint {
+  fingerIndex: FingerIndex;
+  templateHash: string;
+  encryptedData: string;
+  qualityScore: number;
+  deviceModel: string;
+  isEnrolled: boolean;
+}
+
+function prepareFingerprints(
+  fingerprints: FingerprintInput[] | undefined
+): PreparedFingerprint[] {
+  if (!fingerprints?.length) return [];
+
+  return fingerprints.map((fp) => {
     const templateHash = crypto
       .createHash('sha256')
       .update(fp.biometricData)
@@ -130,31 +139,45 @@ async function saveFingerprints(
 
     const encryptedData = encryptBiometric(payloadToEncrypt);
 
-    await tx.fingerprint.upsert({
-      where: {
-        studentId_fingerIndex: {
-          studentId,
-          fingerIndex: fp.fingerIndex,
+    return {
+      fingerIndex: fp.fingerIndex,
+      templateHash,
+      encryptedData,
+      qualityScore: fp.qualityScore,
+      deviceModel: fp.deviceModel,
+      isEnrolled: true,
+    };
+  });
+}
+
+async function saveFingerprints(
+  tx: any,
+  studentId: string,
+  prepared: PreparedFingerprint[]
+) {
+  await Promise.all(
+    prepared.map((fp) =>
+      tx.fingerprint.upsert({
+        where: {
+          studentId_fingerIndex: {
+            studentId,
+            fingerIndex: fp.fingerIndex,
+          },
         },
-      },
-      update: {
-        templateHash,
-        encryptedData,
-        qualityScore: fp.qualityScore,
-        deviceModel: fp.deviceModel,
-        isEnrolled: true,
-      },
-      create: {
-        studentId,
-        fingerIndex: fp.fingerIndex,
-        templateHash,
-        encryptedData,
-        qualityScore: fp.qualityScore,
-        deviceModel: fp.deviceModel,
-        isEnrolled: true,
-      },
-    });
-  }
+        update: {
+          templateHash: fp.templateHash,
+          encryptedData: fp.encryptedData,
+          qualityScore: fp.qualityScore,
+          deviceModel: fp.deviceModel,
+          isEnrolled: true,
+        },
+        create: {
+          studentId,
+          ...fp,
+        },
+      })
+    )
+  );
 }
 
 // GET ALL STUDENTS
@@ -519,46 +542,54 @@ export async function createStudent(
       );
     }
 
-    const newStudent = await prisma.$transaction(async (tx) => {
-      if (fingerprints?.length && req.user) {
-        await assertCanEnrollBiometrics(tx, {
-          userId: req.user.userId,
-          userRole: req.user.role,
-          batchId,
-          hasBiometricPermission: req.user.permissions?.biometricRegister === true,
-        });
-      }
+    const preparedFingerprints = prepareFingerprints(
+      fingerprints as FingerprintInput[] | undefined
+    );
 
-      const student = await tx.student.create({
-        data: {
-          firstName: firstName.trim(),
-          lastName: lastName.trim(),
-          mobileNumber: mobileNumber.trim(),
-          email: email?.trim() || null,
-          batchId,
-          status: status || 'ACTIVE',
-          createdById: req.user?.userId || null,
-        },
-        include: {
-          batch: {
-            select: {
-              id: true,
-              name: true,
+    const newStudent = await prisma.$transaction(
+      async (tx) => {
+        if (preparedFingerprints.length && req.user) {
+          await assertCanEnrollBiometrics(tx, {
+            userId: req.user.userId,
+            userRole: req.user.role,
+            batchId,
+            hasBiometricPermission: req.user.permissions?.biometricRegister === true,
+          });
+        }
+
+        const student = await tx.student.create({
+          data: {
+            firstName: firstName.trim(),
+            lastName: lastName.trim(),
+            mobileNumber: mobileNumber.trim(),
+            email: email?.trim() || null,
+            batchId,
+            status: status || 'ACTIVE',
+            createdById: req.user?.userId || null,
+          },
+          include: {
+            batch: {
+              select: {
+                id: true,
+                name: true,
+              },
             },
           },
-        },
-      });
+        });
 
-      if (fingerprints?.length) {
-        await saveFingerprints(
-          tx,
-          student.id,
-          fingerprints as FingerprintInput[]
-        );
-      }
+        if (preparedFingerprints.length) {
+          await tx.fingerprint.createMany({
+            data: preparedFingerprints.map((fp) => ({
+              studentId: student.id,
+              ...fp,
+            })),
+          });
+        }
 
-      return student;
-    });
+        return student;
+      },
+      { maxWait: 10000, timeout: 30000 }
+    );
 
     await createAuditLog({
       actorId: req.user?.userId,
@@ -687,56 +718,58 @@ export async function updateStudent(
     }
 
     const targetBatchId = batchId ?? existingStudent.batchId;
+    const preparedFingerprints = prepareFingerprints(
+      fingerprints as FingerprintInput[] | undefined
+    );
 
-    const updated = await prisma.$transaction(async (tx) => {
-      if (fingerprints?.length && req.user) {
-        await assertCanEnrollBiometrics(tx, {
-          userId: req.user.userId,
-          userRole: req.user.role,
-          batchId: targetBatchId,
-          existingStudentId: id,
-          hasBiometricPermission: req.user.permissions?.biometricRegister === true,
-        });
-      }
+    const updated = await prisma.$transaction(
+      async (tx) => {
+        if (preparedFingerprints.length && req.user) {
+          await assertCanEnrollBiometrics(tx, {
+            userId: req.user.userId,
+            userRole: req.user.role,
+            batchId: targetBatchId,
+            existingStudentId: id,
+            hasBiometricPermission: req.user.permissions?.biometricRegister === true,
+          });
+        }
 
-      const student = await tx.student.update({
-        where: { id },
-        data: {
-          ...(firstName !== undefined
-            ? { firstName: firstName.trim() }
-            : {}),
-          ...(lastName !== undefined
-            ? { lastName: lastName.trim() }
-            : {}),
-          ...(mobileNumber !== undefined
-            ? { mobileNumber: mobileNumber.trim() }
-            : {}),
-          ...(email !== undefined
-            ? { email: email?.trim() || null }
-            : {}),
-          ...(batchId !== undefined ? { batchId } : {}),
-          ...(status !== undefined ? { status } : {}),
-        },
-        include: {
-          batch: {
-            select: {
-              id: true,
-              name: true,
+        const student = await tx.student.update({
+          where: { id },
+          data: {
+            ...(firstName !== undefined
+              ? { firstName: firstName.trim() }
+              : {}),
+            ...(lastName !== undefined
+              ? { lastName: lastName.trim() }
+              : {}),
+            ...(mobileNumber !== undefined
+              ? { mobileNumber: mobileNumber.trim() }
+              : {}),
+            ...(email !== undefined
+              ? { email: email?.trim() || null }
+              : {}),
+            ...(batchId !== undefined ? { batchId } : {}),
+            ...(status !== undefined ? { status } : {}),
+          },
+          include: {
+            batch: {
+              select: {
+                id: true,
+                name: true,
+              },
             },
           },
-        },
-      });
+        });
 
-      if (fingerprints?.length) {
-        await saveFingerprints(
-          tx,
-          id,
-          fingerprints as FingerprintInput[]
-        );
-      }
+        if (preparedFingerprints.length) {
+          await saveFingerprints(tx, id, preparedFingerprints);
+        }
 
-      return student;
-    });
+        return student;
+      },
+      { maxWait: 10000, timeout: 30000 }
+    );
 
     await createAuditLog({
       actorId: req.user?.userId,

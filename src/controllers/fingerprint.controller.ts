@@ -138,52 +138,55 @@ export async function enrollFingerprint(req: AuthenticatedRequest, res: Response
     const encryptedData = encryptBiometric(payloadToEncrypt);
 
     // Upsert fingerprint record inside transaction with atomic biometric authorization check
-    const fingerprint = await prisma.$transaction(async (tx) => {
-      if (req.user) {
-        await assertCanEnrollBiometrics(tx, {
-          userId: req.user.userId,
-          userRole: req.user.role,
-          batchId: student.batchId,
-          existingStudentId: studentId,
-          hasBiometricPermission: req.user.permissions?.biometricRegister === true,
-        });
-      }
+    const fingerprint = await prisma.$transaction(
+      async (tx) => {
+        if (req.user) {
+          await assertCanEnrollBiometrics(tx, {
+            userId: req.user.userId,
+            userRole: req.user.role,
+            batchId: student.batchId,
+            existingStudentId: studentId,
+            hasBiometricPermission: req.user.permissions?.biometricRegister === true,
+          });
+        }
 
-      return tx.fingerprint.upsert({
-        where: {
-          studentId_fingerIndex: {
+        return tx.fingerprint.upsert({
+          where: {
+            studentId_fingerIndex: {
+              studentId,
+              fingerIndex,
+            },
+          },
+          update: {
+            templateHash,
+            encryptedData,
+            qualityScore: qualityScore || 85,
+            deviceModel: deviceModel || 'MFS100',
+            isEnrolled: true,
+          },
+          create: {
             studentId,
             fingerIndex,
+            templateHash,
+            encryptedData,
+            qualityScore: qualityScore || 85,
+            deviceModel: deviceModel || 'MFS100',
+            isEnrolled: true,
           },
-        },
-        update: {
-          templateHash,
-          encryptedData,
-          qualityScore: qualityScore || 85,
-          deviceModel: deviceModel || 'MFS100',
-          isEnrolled: true,
-        },
-        create: {
-          studentId,
-          fingerIndex,
-          templateHash,
-          encryptedData,
-          qualityScore: qualityScore || 85,
-          deviceModel: deviceModel || 'MFS100',
-          isEnrolled: true,
-        },
-        select: {
-          id: true,
-          studentId: true,
-          fingerIndex: true,
-          qualityScore: true,
-          deviceModel: true,
-          isEnrolled: true,
-          createdAt: true,
-          updatedAt: true,
-        },
-      });
-    });
+          select: {
+            id: true,
+            studentId: true,
+            fingerIndex: true,
+            qualityScore: true,
+            deviceModel: true,
+            isEnrolled: true,
+            createdAt: true,
+            updatedAt: true,
+          },
+        });
+      },
+      { maxWait: 10000, timeout: 30000 }
+    );
 
     await createAuditLog({
       actorId: req.user?.userId,

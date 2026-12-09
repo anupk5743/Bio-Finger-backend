@@ -172,7 +172,7 @@ async function enrollFingerprint(req, res) {
                     updatedAt: true,
                 },
             });
-        });
+        }, { maxWait: 10000, timeout: 30000 });
         await (0, audit_js_1.createAuditLog)({
             actorId: req.user?.userId,
             action: 'FINGERPRINT_ENROLL',

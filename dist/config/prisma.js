@@ -4,4 +4,8 @@ exports.prisma = void 0;
 const client_1 = require("@prisma/client");
 exports.prisma = new client_1.PrismaClient({
     log: process.env.NODE_ENV === 'development' ? ['query', 'info', 'warn', 'error'] : ['error'],
+    transactionOptions: {
+        maxWait: 10000,
+        timeout: 30000,
+    },
 });
