@@ -3,6 +3,7 @@ export interface UserPermissions {
   studentsView: boolean;
   studentCreate: boolean;
   studentEdit: boolean;
+  studentDelete: boolean;
   batchesView: boolean;
   batchCreate: boolean;
   batchEdit: boolean;
@@ -16,6 +17,7 @@ export const PERMISSION_KEYS: (keyof UserPermissions)[] = [
   'studentsView',
   'studentCreate',
   'studentEdit',
+  'studentDelete',
   'batchesView',
   'batchCreate',
   'batchEdit',
@@ -29,6 +31,7 @@ export const ADMIN_PERMISSIONS: UserPermissions = {
   studentsView: true,
   studentCreate: true,
   studentEdit: true,
+  studentDelete: true,
   batchesView: true,
   batchCreate: true,
   batchEdit: true,
@@ -42,6 +45,7 @@ export const DEFAULT_USER_PERMISSIONS: UserPermissions = {
   studentsView: true,
   studentCreate: true,
   studentEdit: true,
+  studentDelete: false,
   batchesView: true,
   batchCreate: true,
   batchEdit: false,

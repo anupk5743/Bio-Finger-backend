@@ -5,7 +5,7 @@ import { successResponse, errorResponse } from '../utils/response.js';
 import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from '../utils/jwt.js';
 import { hashToken } from '../utils/crypto.js';
 import { createAuditLog } from '../utils/audit.js';
-import { AuthenticatedRequest } from '../middleware/auth.js';
+import { AuthenticatedRequest, invalidateUserAuthCache } from '../middleware/auth.js';
 import { parseUserPermissions } from '../constants/permissions.js';
 
 export async function login(req: Request, res: Response) {
@@ -68,15 +68,15 @@ export async function login(req: Request, res: Response) {
       },
     });
 
-    // Record login in audit log
-    await createAuditLog({
+    // Record login audit log asynchronously so login responds immediately
+    void createAuditLog({
       actorId: user.id,
       action: 'USER_LOGIN',
       entity: 'User',
       entityId: user.id,
       details: { username: user.username, role: user.role.name },
       ipAddress: req.ip,
-    });
+    }).catch((auditErr) => console.warn('[Auth] Login audit log warning:', auditErr));
 
     // Set HTTP-only cookie for refresh token
     res.cookie('refreshToken', refreshToken, {
@@ -280,11 +280,12 @@ export async function changePassword(req: AuthenticatedRequest, res: Response) {
       data: { passwordHash },
     });
 
-    // Invalidate existing refresh tokens
+    // Invalidate existing refresh tokens and cached auth context
     await prisma.refreshToken.updateMany({
       where: { userId: user.id },
       data: { isRevoked: true },
     });
+    invalidateUserAuthCache(user.id);
 
     await createAuditLog({
       actorId: user.id,

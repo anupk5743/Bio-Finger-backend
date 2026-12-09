@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import { prisma } from '../config/prisma.js';
 import { successResponse, errorResponse } from '../utils/response.js';
-import { AuthenticatedRequest } from '../middleware/auth.js';
+import { AuthenticatedRequest, invalidateUserAuthCache } from '../middleware/auth.js';
 import { createAuditLog } from '../utils/audit.js';
 import {
   parseUserPermissions,
@@ -381,6 +381,7 @@ export async function updateUser(req: AuthenticatedRequest, res: Response) {
         role: { select: { id: true, name: true } },
       },
     });
+    invalidateUserAuthCache(id);
 
     await createAuditLog({
       actorId: req.user?.userId,
@@ -425,6 +426,7 @@ export async function updateUserStatus(req: AuthenticatedRequest, res: Response)
       data: { status },
       select: { id: true, username: true, status: true },
     });
+    invalidateUserAuthCache(id);
 
     await createAuditLog({
       actorId: req.user?.userId,
@@ -473,6 +475,7 @@ export async function updateUserPermissions(req: AuthenticatedRequest, res: Resp
         role: { select: { id: true, name: true } },
       },
     });
+    invalidateUserAuthCache(id);
 
     await createAuditLog({
       actorId: req.user?.userId,
@@ -528,6 +531,7 @@ export async function deleteUser(req: AuthenticatedRequest, res: Response) {
         data: { isRevoked: true },
       }),
     ]);
+    invalidateUserAuthCache(id);
 
     await createAuditLog({
       actorId: req.user?.userId,

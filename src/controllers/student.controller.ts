@@ -867,10 +867,13 @@ export async function deleteStudent(
   res: Response
 ) {
   try {
-    if (req.user?.role !== 'ADMIN') {
+    const isAdmin = req.user?.role === 'ADMIN';
+    const hasDeletePerm = req.user?.permissions?.studentDelete === true;
+
+    if (!isAdmin && !hasDeletePerm) {
       return errorResponse(
         res,
-        'Only Admin can delete student records.',
+        'You do not have permission to delete student records.',
         403
       );
     }
@@ -889,6 +892,14 @@ export async function deleteStudent(
         res,
         'Student not found or already deleted',
         404
+      );
+    }
+
+    if (!isAdmin && student.createdById !== req.user?.userId) {
+      return errorResponse(
+        res,
+        'You can only delete your own student records.',
+        403
       );
     }
 

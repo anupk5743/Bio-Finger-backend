@@ -15,6 +15,7 @@ const bcryptjs_1 = __importDefault(require("bcryptjs"));
 const crypto_1 = __importDefault(require("crypto"));
 const prisma_js_1 = require("../config/prisma.js");
 const response_js_1 = require("../utils/response.js");
+const auth_js_1 = require("../middleware/auth.js");
 const audit_js_1 = require("../utils/audit.js");
 const permissions_js_1 = require("../constants/permissions.js");
 function splitFullName(fullName, firstName, lastName) {
@@ -329,6 +330,7 @@ async function updateUser(req, res) {
                 role: { select: { id: true, name: true } },
             },
         });
+        (0, auth_js_1.invalidateUserAuthCache)(id);
         await (0, audit_js_1.createAuditLog)({
             actorId: req.user?.userId,
             action: 'USER_UPDATE',
@@ -368,6 +370,7 @@ async function updateUserStatus(req, res) {
             data: { status },
             select: { id: true, username: true, status: true },
         });
+        (0, auth_js_1.invalidateUserAuthCache)(id);
         await (0, audit_js_1.createAuditLog)({
             actorId: req.user?.userId,
             action: 'USER_STATUS_CHANGE',
@@ -410,6 +413,7 @@ async function updateUserPermissions(req, res) {
                 role: { select: { id: true, name: true } },
             },
         });
+        (0, auth_js_1.invalidateUserAuthCache)(id);
         await (0, audit_js_1.createAuditLog)({
             actorId: req.user?.userId,
             action: 'USER_PERMISSION_UPDATE',
@@ -454,6 +458,7 @@ async function deleteUser(req, res) {
                 data: { isRevoked: true },
             }),
         ]);
+        (0, auth_js_1.invalidateUserAuthCache)(id);
         await (0, audit_js_1.createAuditLog)({
             actorId: req.user?.userId,
             action: 'USER_DELETE',

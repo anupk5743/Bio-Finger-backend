@@ -7,43 +7,45 @@ export async function getDashboardSummary(req: AuthenticatedRequest, res: Respon
   try {
     const isAdmin = req.user?.role === 'ADMIN';
     const userId = req.user?.userId;
-    const batchScope = isAdmin ? { isDeleted: false } : { isDeleted: false, createdById: userId };
     const studentScope = isAdmin ? { isDeleted: false } : { isDeleted: false, createdById: userId };
 
-    const [
-      totalBatches,
-      batchesCreatedByUsers,
-      inactiveBatches,
-      totalStudents,
-      activeStudents,
-      inactiveStudents,
-      totalUsers,
-      totalEnrolledFingers,
-    ] = await Promise.all([
-      prisma.batch.count({ where: batchScope }),
-      prisma.batch.count({
-        where: isAdmin
-          ? { isDeleted: false, createdById: { not: null } }
-          : { isDeleted: false, createdById: userId },
-      }),
-      prisma.batch.count({ where: { ...batchScope, status: 'INACTIVE' } }),
-      prisma.student.count({ where: studentScope }),
-      prisma.student.count({ where: { ...studentScope, status: 'ACTIVE' } }),
-      prisma.student.count({ where: { ...studentScope, status: 'INACTIVE' } }),
-      isAdmin ? prisma.user.count({ where: { isDeleted: false } }) : Promise.resolve(1),
-      prisma.fingerprint.count({
-        where: {
-          isEnrolled: true,
-          student: studentScope,
-        },
-      }),
-    ]);
+    const [batchGroups, batchCreatedByUsersCount, studentGroups, totalUsers, totalEnrolledFingers] =
+      await Promise.all([
+        prisma.batch.groupBy({
+          by: ['status'],
+          where: isAdmin ? { isDeleted: false } : { isDeleted: false, createdById: userId },
+          _count: { _all: true },
+        }),
+        isAdmin
+          ? prisma.batch.count({ where: { isDeleted: false, createdById: { not: null } } })
+          : Promise.resolve(null),
+        prisma.student.groupBy({
+          by: ['status'],
+          where: studentScope,
+          _count: { _all: true },
+        }),
+        isAdmin ? prisma.user.count({ where: { isDeleted: false } }) : Promise.resolve(1),
+        prisma.fingerprint.count({
+          where: {
+            isEnrolled: true,
+            student: studentScope,
+          },
+        }),
+      ]);
 
-    // Matching screenshot 2:
-    // 1. Batches (Total Batches Count)
-    // 2. Batches Created By Users (Pending/User created)
-    // 3. Remaining Batches (Inactive batches)
-    // 4. Students (Total Students)
+    const totalBatches = batchGroups.reduce((sum, g) => sum + g._count._all, 0);
+    const inactiveBatches =
+      batchGroups.find((g) => g.status === 'INACTIVE')?._count._all || 0;
+    const batchesCreatedByUsers = isAdmin
+      ? (batchCreatedByUsersCount ?? 0)
+      : totalBatches;
+
+    const activeStudents =
+      studentGroups.find((g) => g.status === 'ACTIVE')?._count._all || 0;
+    const inactiveStudents =
+      studentGroups.find((g) => g.status === 'INACTIVE')?._count._all || 0;
+    const totalStudents = activeStudents + inactiveStudents;
+
     const summary = {
       totalBatches,
       batchesCreatedByUsers,

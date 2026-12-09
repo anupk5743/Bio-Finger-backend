@@ -13,5 +13,5 @@ router.get('/:id', (0, rbac_js_1.requirePermission)('studentsView'), student_con
 router.post('/', (0, rbac_js_1.requireRole)('ADMIN', 'USER'), (0, rbac_js_1.requirePermission)('studentCreate'), (0, validate_js_1.validateRequest)(student_validators_js_1.createStudentSchema), student_controller_js_1.createStudent);
 router.put('/:id', (0, rbac_js_1.requireRole)('ADMIN', 'USER'), (0, rbac_js_1.requirePermission)('studentEdit'), (0, validate_js_1.validateRequest)(student_validators_js_1.updateStudentSchema), student_controller_js_1.updateStudent);
 router.patch('/:id/status', (0, rbac_js_1.requireRole)('ADMIN', 'USER'), (0, rbac_js_1.requirePermission)('studentEdit'), (0, validate_js_1.validateRequest)(student_validators_js_1.updateStudentStatusSchema), student_controller_js_1.updateStudentStatus);
-router.delete('/:id', (0, rbac_js_1.requireRole)('ADMIN'), student_controller_js_1.deleteStudent);
+router.delete('/:id', (0, rbac_js_1.requireRole)('ADMIN', 'USER'), (0, rbac_js_1.requirePermission)('studentDelete'), student_controller_js_1.deleteStudent);
 exports.default = router;

@@ -49,22 +49,39 @@ export async function getBatches(req: AuthenticatedRequest, res: Response) {
               email: true,
             },
           },
-          _count: { select: { students: true } },
-          students: {
-            where: {
-              isDeleted: false,
-              ...(!isAdmin ? { createdById: req.user?.userId } : {}),
-            },
-            select: { id: true, status: true },
-          },
         },
       }),
     ]);
 
+    const batchIds = batches.map((b) => b.id);
+    const studentCounts = batchIds.length
+      ? await prisma.student.groupBy({
+          by: ['batchId', 'status'],
+          where: {
+            batchId: { in: batchIds },
+            isDeleted: false,
+            ...(!isAdmin ? { createdById: req.user?.userId } : {}),
+          },
+          _count: { _all: true },
+        })
+      : [];
+
+    const countMap = new Map<string, { active: number; inactive: number }>();
+    for (const row of studentCounts) {
+      const entry = countMap.get(row.batchId) || { active: 0, inactive: 0 };
+      if (row.status === 'ACTIVE') {
+        entry.active += row._count._all;
+      } else {
+        entry.inactive += row._count._all;
+      }
+      countMap.set(row.batchId, entry);
+    }
+
     const formattedBatches = batches.map((b) => {
-      const totalStudents = b.students.length;
-      const activeStudents = b.students.filter((s) => s.status === 'ACTIVE').length;
-      const inactiveStudents = totalStudents - activeStudents;
+      const counts = countMap.get(b.id) || { active: 0, inactive: 0 };
+      const activeStudents = counts.active;
+      const inactiveStudents = counts.inactive;
+      const totalStudents = activeStudents + inactiveStudents;
       return {
         id: b.id,
         name: b.name,

@@ -14,6 +14,30 @@ export interface AuthenticatedRequest extends Request {
   };
 }
 
+interface CachedAuthUser {
+  userId: string;
+  username: string;
+  email: string;
+  role: string;
+  firstName: string;
+  lastName: string;
+  status: string;
+  isDeleted: boolean;
+  permissions: UserPermissions;
+  expiresAt: number;
+}
+
+const AUTH_CACHE_TTL_MS = 15_000;
+const authUserCache = new Map<string, CachedAuthUser>();
+
+export function invalidateUserAuthCache(userId?: string) {
+  if (userId) {
+    authUserCache.delete(userId);
+  } else {
+    authUserCache.clear();
+  }
+}
+
 export async function authenticateToken(
   req: AuthenticatedRequest,
   res: Response,
@@ -28,6 +52,29 @@ export async function authenticateToken(
 
   try {
     const decoded = verifyAccessToken(token);
+    const now = Date.now();
+    const cached = authUserCache.get(decoded.userId);
+
+    if (cached && cached.expiresAt > now) {
+      if (cached.isDeleted) {
+        return errorResponse(res, 'User account not found or has been deactivated.', 401);
+      }
+      if (cached.status !== 'ACTIVE') {
+        return errorResponse(res, 'Your account is currently inactive. Contact your administrator.', 403);
+      }
+
+      req.user = {
+        userId: cached.userId,
+        username: cached.username,
+        email: cached.email,
+        role: cached.role,
+        firstName: cached.firstName,
+        lastName: cached.lastName,
+        status: cached.status,
+        permissions: cached.permissions,
+      };
+      return next();
+    }
 
     // Verify user still exists, is not deleted, and is active
     const user = await prisma.user.findUnique({
@@ -36,12 +83,29 @@ export async function authenticateToken(
     });
 
     if (!user || user.isDeleted) {
+      authUserCache.delete(decoded.userId);
       return errorResponse(res, 'User account not found or has been deactivated.', 401);
     }
 
     if (user.status !== 'ACTIVE') {
+      authUserCache.delete(decoded.userId);
       return errorResponse(res, 'Your account is currently inactive. Contact your administrator.', 403);
     }
+
+    const permissions = parseUserPermissions(user.permissions, user.role.name);
+
+    authUserCache.set(user.id, {
+      userId: user.id,
+      username: user.username,
+      email: user.email,
+      role: user.role.name,
+      firstName: user.firstName,
+      lastName: user.lastName,
+      status: user.status,
+      isDeleted: user.isDeleted,
+      permissions,
+      expiresAt: now + AUTH_CACHE_TTL_MS,
+    });
 
     req.user = {
       userId: user.id,
@@ -51,7 +115,7 @@ export async function authenticateToken(
       firstName: user.firstName,
       lastName: user.lastName,
       status: user.status,
-      permissions: parseUserPermissions(user.permissions, user.role.name),
+      permissions,
     };
 
     next();

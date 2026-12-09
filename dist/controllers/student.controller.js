@@ -614,8 +614,10 @@ async function updateStudentStatus(req, res) {
 // SOFT DELETE STUDENT
 async function deleteStudent(req, res) {
     try {
-        if (req.user?.role !== 'ADMIN') {
-            return (0, response_js_1.errorResponse)(res, 'Only Admin can delete student records.', 403);
+        const isAdmin = req.user?.role === 'ADMIN';
+        const hasDeletePerm = req.user?.permissions?.studentDelete === true;
+        if (!isAdmin && !hasDeletePerm) {
+            return (0, response_js_1.errorResponse)(res, 'You do not have permission to delete student records.', 403);
         }
         const { id } = req.params;
         const student = await prisma_js_1.prisma.student.findFirst({
@@ -626,6 +628,9 @@ async function deleteStudent(req, res) {
         });
         if (!student) {
             return (0, response_js_1.errorResponse)(res, 'Student not found or already deleted', 404);
+        }
+        if (!isAdmin && student.createdById !== req.user?.userId) {
+            return (0, response_js_1.errorResponse)(res, 'You can only delete your own student records.', 403);
         }
         await prisma_js_1.prisma.student.update({
             where: { id },
